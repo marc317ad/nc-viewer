@@ -12,7 +12,7 @@ export function createPane(id) {
     fileInfo: null,     // /api/files/{id}/bands payload
     band: null,
     cmap: "viridis",
-    stretch: { mode: "auto", vmin: null, vmax: null, scale: "linear" },
+    stretch: { mode: "auto", vmin: null, vmax: null, ranges: null, scale: "linear" },
     bit: null,          // flags kind: null = count view, else 0-based index into flag_masks
     diff: { enabled: false, paneId: null, fileId: null, band: null, vmax: null },
     // false-colour composite: three float bands of this file on R, G, B.

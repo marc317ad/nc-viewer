@@ -135,7 +135,7 @@ export class Pane {
     const b = initialBand(fileInfo, band);
     p.band = b ? b.name : null;
     p.bit = null;
-    p.stretch = { mode: "auto", vmin: null, vmax: null, scale: p.stretch.scale };
+    p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: p.stretch.scale };
     p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma };
     const isFloat = (n) => { const x = bandByName(fileInfo, n); return x && (x.kind === "float" || x.kind === "latlon"); };
     if (rgb && rgb.length === 3 && rgb.every(isFloat)) { p.rgb.enabled = true; [p.rgb.r, p.rgb.g, p.rgb.b] = rgb; }
@@ -154,7 +154,7 @@ export class Pane {
     clearTimeout(this._timer);
     p.entry = null; p.fileId = null; p.fileInfo = null; p.band = null; p.bit = null;
     p.diff = { enabled: false, paneId: null, fileId: null, band: null, vmax: null };
-    p.stretch = { mode: "auto", vmin: null, vmax: null, scale: "linear" };
+    p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: "linear" };
     p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma };
     this.view = null;
     this._dropImage(); this._lastUrl = null;
@@ -170,7 +170,7 @@ export class Pane {
     const p = this.p;
     if (!bandByName(p.fileInfo, name) || (p.band === name && !p.rgb.enabled)) return false;
     p.band = name; p.bit = null; p.rgb.enabled = false;
-    p.stretch = { ...p.stretch, mode: "auto", vmin: null, vmax: null };
+    p.stretch = { ...p.stretch, mode: "auto", vmin: null, vmax: null, ranges: null };
     this.autoRange = { vmin: null, vmax: null, diffVmax: null, ranges: null };
     this._lastUrl = null;
     this.bandSel.value = name;
@@ -179,12 +179,14 @@ export class Pane {
     return true;
   }
 
-  /** Merge stretch fields; emit when the user did it (for Lock stretch). */
+  /** Merge stretch fields; emit when the user did it (for Lock stretch).
+   *  `ranges` ({r: [lo, hi], g, b}) is a per-channel manual range for a
+   *  composite (set by Lock stretch); a new vmin/vmax without it clears it. */
   setStretch(partial, emit = false) {
     const s = this.p.stretch;
     Object.assign(s, partial);
-    if (s.vmin == null && s.vmax == null) s.mode = "auto";
-    else s.mode = "manual";
+    if (("vmin" in partial || "vmax" in partial) && !("ranges" in partial)) s.ranges = null;
+    s.mode = s.vmin == null && s.vmax == null && !s.ranges ? "auto" : "manual";
     this._updateControls(); this.refresh();
     if (emit) this.opts.emit("stretch", this);
   }
@@ -233,13 +235,13 @@ export class Pane {
     Object.assign(this.p.rgb, partial);
     this._lastUrl = null;
     this._updateControls(); this.refresh();
-    if (emit) this.opts.emit("rgbopts", this);
+    if (emit) this.opts.emit("rgbopts", this, partial);
   }
 
   _afterCompositeChange(silent) {
     const p = this.p;
     p.bit = null;
-    p.stretch = { ...p.stretch, mode: "auto", vmin: null, vmax: null };
+    p.stretch = { ...p.stretch, mode: "auto", vmin: null, vmax: null, ranges: null };
     this.autoRange = { vmin: null, vmax: null, diffVmax: null, ranges: null };
     this._lastUrl = null;
     this._fillChannels(); this._updateControls(); this.refresh();
@@ -355,7 +357,10 @@ export class Pane {
     if (this.isRgb) {
       const [r, g, b] = this.rgbNames;
       const out = { op: "rgb", file: p.fileId, r, g, b, bbox, w, h, shared: p.rgb.shared, gamma: p.rgb.gamma, scale: p.stretch.scale };
-      if (p.stretch.mode === "manual") for (const ch of ["r", "g", "b"]) { out[ch + "min"] = p.stretch.vmin; out[ch + "max"] = p.stretch.vmax; }
+      const rs = p.stretch.ranges;
+      if (p.stretch.mode === "manual") for (const ch of ["r", "g", "b"]) {
+        out[ch + "min"] = rs ? rs[ch][0] : p.stretch.vmin; out[ch + "max"] = rs ? rs[ch][1] : p.stretch.vmax;
+      }
       return out;
     }
     const kind = band ? band.kind : "float";
@@ -562,6 +567,8 @@ export class Pane {
   effectiveRange() {
     const p = this.p;
     if (p.diff.enabled) { const v = p.diff.vmax != null ? p.diff.vmax : this.autoRange.diffVmax; return v == null ? null : { vmin: -v, vmax: v }; }
+    const rs = p.stretch.ranges;
+    if (rs) return { vmin: Math.min(rs.r[0], rs.g[0], rs.b[0]), vmax: Math.max(rs.r[1], rs.g[1], rs.b[1]) };
     const vmin = p.stretch.vmin != null ? p.stretch.vmin : this.autoRange.vmin;
     const vmax = p.stretch.vmax != null ? p.stretch.vmax : this.autoRange.vmax;
     return vmin == null || vmax == null ? null : { vmin, vmax };

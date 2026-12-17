@@ -164,11 +164,16 @@ space gets its own view and an "unsynced" badge), **Link bands** (switching
 a band in one pane switches the others to
 the band with the same nominal wavelength, e.g. `Rrs_B05` <-> `rrs_B5`),
 **Lock stretch** (every pane showing the same band, or the same three
-composite channels by nominal wavelength, uses one numeric min/max, plus
-the log scale and the composite's gamma and shared setting; turning it on
-takes the focused pane's current range, `auto` in a locked pane takes that
-pane's p2..p98 for the whole group, and a pane that opens a file or
-switches into the group adopts the group's range. Without it, `auto` and
+composite channels by nominal wavelength, uses the same numeric stretch,
+plus the log scale and the composite's gamma and shared setting; turning it
+on takes the focused pane's current range, `auto` in a locked pane takes
+that pane's p2..p98 for the whole group, and a pane that opens a file or
+switches into the group adopts the group's range. A composite locks either
+one range for all three channels (`shared` on, or a range typed in the
+min/max boxes: true spectral ratios) or three ranges, one per channel
+(`shared` off: the source pane's per-channel p2..p98, so its colour balance
+is kept on every pane); toggling `shared` in a locked pane re-derives the
+group's range from that pane. Without it, `auto` and
 `shared` are per pane: each file gets its own p2..p98, so the same value
 can show differently in two panes), **Fit**, **Refresh**, **Metadata** drawer, **?** shortcuts.
 

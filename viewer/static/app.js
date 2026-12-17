@@ -149,34 +149,66 @@ function setLock(on) {
 
 // -- Lock stretch ---------------------------------------------------------------------------
 // Panes in one lock group (same band, or same three channels, by match_key)
-// share one stretch: the same numeric min/max on every pane, plus log scale and
-// the composite's shared/gamma. `auto` in a locked pane means "this pane's
-// p2..p98, applied to the whole group", so the range is resolved to numbers
-// before it is copied (each pane's own auto would differ per file).
+// share one numeric stretch, plus log scale and the composite's shared/gamma.
+// A composite carries either ONE range for all three channels (`shared` on,
+// or a range typed in the min/max boxes) or THREE ranges, one per channel
+// (`shared` off: each channel keeps its own p2..p98 of the source pane, so the
+// colour balance of that pane is kept on every pane). `auto` in a locked pane
+// means "this pane's p2..p98, applied to the whole group", so ranges are
+// resolved to numbers before they are copied (each pane's own auto would
+// differ per file).
 const lockPeers = (src) => {
   const key = stretchLockKey(src.p);
   return key ? panes.filter((q) => q !== src && q.hasFile && stretchLockKey(q.p) === key) : [];
 };
+const cloneRanges = (rs) => ({ r: [...rs.r], g: [...rs.g], b: [...rs.b] });
+/** The numeric lock `src` imposes: {ranges} (per channel) or {vmin, vmax}; null until its auto range is known. */
+function lockOf(src) {
+  const s = src.p.stretch;
+  if (s.mode === "manual") {
+    if (s.ranges) return { ranges: cloneRanges(s.ranges) };
+    const r = src.effectiveRange();
+    return r ? { vmin: r.vmin, vmax: r.vmax } : null;
+  }
+  if (!src.renderCurrent) return null; // auto range of the current band/file not rendered yet
+  const rg = src.autoRange.ranges;
+  if (src.isRgb && !src.p.rgb.shared && rg && rg.r && rg.g && rg.b) return { ranges: cloneRanges(rg) };
+  const r = src.effectiveRange();
+  return r ? { vmin: r.vmin, vmax: r.vmax } : null;
+}
 /** Copy `src`'s resolved stretch to itself and its group; waits for its render when its auto range is not known yet. */
 function pushLock(src) {
   if (!state.lockStretch || !src.hasFile || !stretchLockKey(src.p)) return;
-  const s = src.p.stretch;
-  const r = s.mode === "manual" ? src.effectiveRange() : src.renderCurrent ? src.effectiveRange() : null;
-  if (!r) { src._lockPending = true; return; }
+  const lock = lockOf(src);
+  if (!lock) { src._lockPending = true; return; }
   src._lockPending = false;
-  for (const q of [src, ...lockPeers(src)]) copyStretch(src, q, r);
+  for (const q of [src, ...lockPeers(src)]) copyStretch(src, q, lock);
 }
-function copyStretch(src, q, r) {
+function copyStretch(src, q, lock) {
   if (q.isRgb && src.isRgb && (q.p.rgb.shared !== src.p.rgb.shared || q.p.rgb.gamma !== src.p.rgb.gamma)) q.setRgbOptions({ shared: src.p.rgb.shared, gamma: src.p.rgb.gamma });
-  const t = q.p.stretch;
-  if (t.mode !== "manual" || t.vmin !== r.vmin || t.vmax !== r.vmax || t.scale !== src.p.stretch.scale) q.setStretch({ vmin: r.vmin, vmax: r.vmax, scale: src.p.stretch.scale });
+  const t = q.p.stretch, scale = src.p.stretch.scale;
+  if (lock.ranges && q.isRgb) {
+    if (t.mode !== "manual" || JSON.stringify(t.ranges) !== JSON.stringify(lock.ranges) || t.scale !== scale) q.setStretch({ vmin: null, vmax: null, ranges: cloneRanges(lock.ranges), scale });
+    return;
+  }
+  const vmin = lock.ranges ? Math.min(lock.ranges.r[0], lock.ranges.g[0], lock.ranges.b[0]) : lock.vmin;
+  const vmax = lock.ranges ? Math.max(lock.ranges.r[1], lock.ranges.g[1], lock.ranges.b[1]) : lock.vmax;
+  if (t.mode !== "manual" || t.ranges || t.vmin !== vmin || t.vmax !== vmax || t.scale !== scale) q.setStretch({ vmin, vmax, scale });
 }
 /** A pane got a new file or band: join its group's locked range if the group has one, else lock the group to this pane. */
 function joinLock(pane) {
   if (!state.lockStretch || !pane.hasFile) return;
   const peer = lockPeers(pane).find((q) => q.p.stretch.mode === "manual");
-  if (peer) { pane._lockPending = false; copyStretch(peer, pane, peer.effectiveRange()); }
+  const lock = peer && lockOf(peer);
+  if (lock) { pane._lockPending = false; copyStretch(peer, pane, lock); }
   else pushLock(pane);
+}
+/** Composite options changed. Under Lock, toggling `shared` re-derives the group's range from this pane's auto:
+ *  on = one range (the union of its channels' p2..p98), off = its three per-channel p2..p98. */
+function onRgbOptions(pane, partial) {
+  if (!state.lockStretch) return;
+  if (partial && "shared" in partial) pane.setStretch({ vmin: null, vmax: null }); // back to auto; pushed once rendered
+  pushLock(pane);
 }
 function toggleDrawer(id, force) {
   const d = $(id);
@@ -279,7 +311,7 @@ function onPaneEvent(type, pane, payload) {
       pushLock(pane);
       if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
       break;
-    case "rgbopts": pushLock(pane); break;
+    case "rgbopts": onRgbOptions(pane, payload); break;
     case "cmap": break;
     case "diff": pane.refreshDiffOptions(); break;
     case "close":
