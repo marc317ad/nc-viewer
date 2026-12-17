@@ -283,6 +283,18 @@ fetched once per station and month and cached in `viewer/tide_cache/`
 (`--tide-cache-dir`); `--offline-tide` uses the cache only, and
 `python -m viewer.server.tide --prefetch 2017-01 2026-12` fills it.
 
+**Brightness and contrast.** **b/c** in a pane's top row opens two
+sliders, brightness and contrast (0.25 to 4, 1 in the middle; double-click
+a slider or press **reset** for 1). They work in every mode: a single band
+with any colormap, a difference, a composite on its per-scene stretch, and
+Standard A or B. They change only how the picture looks, applied equally to
+R, G and B on the rendered image so hues are kept. Values, the legend
+numbers, the stretch and the standard's numbers do not change; the colour
+bar takes the same adjustment so it still matches the picture. When one is
+set the **b/c** button shows the values and the info line says
+*adjusted*. **Lock stretch** carries it to the group. It is kept in the
+URL hash (`a<N>=<brightness>,<contrast>`) and in workspaces.
+
 **Keyboard.** `1`-`4` layout, `s` sync, `l` link bands, `k` lock stretch,
 `r` RGB composite, `c` catalog, `m` metadata, `w` workspaces, `F` fit all,
 `?` help; in a
@@ -292,14 +304,15 @@ the cursor, double-click zoom 2x, `+`/`-` zoom, `0` fit, arrows pan.
 **URL hash.** The hash holds the layout, each pane's file and band (or
 `file:rgb(r,g,b)` for a composite) and the toggles, so a reload or a shared
 link restores the panes. A composite's display standard and mask toggle
-are kept too; shared and gamma are pane-local and not kept in the hash.
+are kept too, and so is a brightness / contrast adjustment on any pane;
+shared and gamma are pane-local and not kept in the hash.
 
 **Workspaces.** **Workspace** in the topbar (or `w`) saves the current
 state under a name and lists the saved ones: click a name to reopen it.
 A workspace keeps the layout, the Sync / Link / Lock toggles, the focused
 pane, the views (pan and zoom), and for every visible pane its file (by id
 and by path, so a file opened by path outside the roots comes back too),
-band or RGB composite, display standard and mask toggle, min/max (locked
+band or RGB composite, display standard and mask toggle, brightness and contrast, min/max (locked
 and per-channel ranges included), log, gamma, shared, colormap, flag bit and difference pairing. Workspaces
 are JSON files on the computer running the viewer, one per name, in
 `viewer/workspaces/` (ignored by git; `--workspaces-dir` or

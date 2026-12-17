@@ -20,7 +20,51 @@ export function createPane(id) {
     // `standard` = name of a fixed display standard (/api/standards) or null
     // for the per-scene stretch; `overlay` outlines the display mask.
     rgb: { enabled: false, r: null, g: null, b: null, shared: false, gamma: 1, standard: null, overlay: false },
+    // display adjustment applied to the rendered image in every mode (single
+    // band, diff, composite, per-scene or a standard); 1 / 1 = none. It changes
+    // only how the picture looks, never the numbers (legend, values, stretch).
+    adjust: { brightness: 1, contrast: 1 },
   };
+}
+
+// -- brightness / contrast ------------------------------------------------------
+// Applied on the client to the rendered image (and the colour bar, so the legend
+// still matches what is on screen), the same for R, G and B so hues are kept:
+// brightness multiplies, contrast scales about mid-grey. Lock stretch carries it.
+
+export const ADJUST_MIN = 0.25;
+export const ADJUST_MAX = 4;
+
+/** A clean {brightness, contrast}: finite, clamped to ADJUST_MIN..ADJUST_MAX, rounded to 0.01; junk -> 1. */
+export function normAdjust(a) {
+  const one = (v) => {
+    const n = typeof v === "string" ? Number(v) : v;
+    if (typeof n !== "number" || !Number.isFinite(n) || n <= 0) return 1;
+    return Math.round(Math.min(ADJUST_MAX, Math.max(ADJUST_MIN, n)) * 100) / 100;
+  };
+  return { brightness: one(a && a.brightness), contrast: one(a && a.contrast) };
+}
+
+export function adjustIsIdentity(a) {
+  const n = normAdjust(a);
+  return n.brightness === 1 && n.contrast === 1;
+}
+
+/** The canvas / CSS filter for an adjustment ("none" when there is none). */
+export function adjustFilter(a) {
+  if (adjustIsIdentity(a)) return "none";
+  const n = normAdjust(a);
+  return `brightness(${n.brightness}) contrast(${n.contrast})`;
+}
+
+/** Short label of an adjustment ("" when there is none), e.g. "brightness 1.20 · contrast 1.50". */
+export function adjustText(a) {
+  if (adjustIsIdentity(a)) return "";
+  const n = normAdjust(a);
+  const parts = [];
+  if (n.brightness !== 1) parts.push(`brightness ${n.brightness.toFixed(2)}`);
+  if (n.contrast !== 1) parts.push(`contrast ${n.contrast.toFixed(2)}`);
+  return parts.join(" · ");
 }
 
 // -- fixed display standards -----------------------------------------------------
@@ -239,6 +283,7 @@ export function serializeHash(state) {
     q.set(`p${p.id}`, rgb ? `${p.fileId}:${rgb}` : p.band ? `${p.fileId}:${p.band}` : p.fileId);
     if (rgb && p.rgb.standard) q.set(`m${p.id}`, p.rgb.standard);
     if (rgb && p.rgb.overlay) q.set(`o${p.id}`, "1");
+    if (!adjustIsIdentity(p.adjust)) { const a = normAdjust(p.adjust); q.set(`a${p.id}`, `${a.brightness},${a.contrast}`); }
   }
   q.set("sync", state.sync ? "1" : "0");
   q.set("link", state.linkBands ? "1" : "0");
@@ -267,17 +312,20 @@ export function parseHash(hash) {
     const fileId = idx < 0 ? v : v.slice(0, idx);
     let band = idx < 0 ? null : v.slice(idx + 1) || null;
     if (!/^[A-Za-z0-9_-]{1,64}$/.test(fileId)) continue;
+    // brightness / contrast `a<i>=<b>,<c>`: present only when adjusted
+    const av = q.has(`a${i}`) ? q.get(`a${i}`).split(",") : null;
+    const adj = av ? { adjust: normAdjust({ brightness: av[0], contrast: av[1] }) } : {};
     const m = band && /^rgb\((.*)\)$/.exec(band);
     if (m) {
       const parts = m[1].split(",").map((s) => s.trim());
       band = null;
       if (parts.length === 3 && parts.every(Boolean)) {
         const std = q.get(`m${i}`);
-        out.panes[i] = { fileId, band, rgb: parts, standard: std && STD_NAME_RE.test(std) ? std : null, overlay: q.get(`o${i}`) === "1" };
+        out.panes[i] = { fileId, band, rgb: parts, standard: std && STD_NAME_RE.test(std) ? std : null, overlay: q.get(`o${i}`) === "1", ...adj };
         continue;
       }
     }
-    out.panes[i] = { fileId, band };
+    out.panes[i] = { fileId, band, ...adj };
   }
   return out;
 }
@@ -330,6 +378,7 @@ export function serializeWorkspace(state) {
     },
     stretch: { vmin: p.stretch.vmin, vmax: p.stretch.vmax, ranges: cloneRangesOrNull(p.stretch.ranges), scale: p.stretch.scale },
     diff: p.diff.enabled ? { paneId: p.diff.paneId, vmax: p.diff.vmax } : null,
+    adjust: normAdjust(p.adjust),
   }));
   const ids = new Set(panes.map((p) => p.id));
   const spaces = new Set(visiblePanes(state).filter((p) => p.fileId).map(paneSpace).filter(Boolean));
@@ -374,6 +423,7 @@ export function parseWorkspace(obj) {
       },
       stretch: { vmin, vmax, ranges: cloneRangesOrNull(st.ranges), scale: st.scale === "log" ? "log" : "linear" },
       diff,
+      adjust: normAdjust(sp.adjust),
     });
   }
   panes.sort((a, b) => a.id - b.id);

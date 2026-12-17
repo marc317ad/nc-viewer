@@ -145,7 +145,10 @@ function setLock(on) {
   state.lockStretch = !!on;
   $("btn-lock").classList.toggle("on", state.lockStretch);
   // turning it on locks every pane to the focused pane's current range
-  if (state.lockStretch && !was) { const f = panes[state.focusedPane - 1]; if (f) pushLock(f); }
+  if (state.lockStretch && !was) {
+    const f = panes[state.focusedPane - 1];
+    if (f) { pushLock(f); for (const q of lockPeers(f)) q.setAdjust(f.p.adjust); }
+  }
   writeHash();
 }
 
@@ -206,6 +209,8 @@ function copyStretch(src, q, lock) {
 /** A pane got a new file or band: join its group's locked range if the group has one, else lock the group to this pane. */
 function joinLock(pane) {
   if (!state.lockStretch || !pane.hasFile) return;
+  const any = lockPeers(pane)[0];
+  if (any) pane.setAdjust(any.p.adjust); // brightness / contrast of the group
   const peer = lockPeers(pane).find((q) => q.p.stretch.mode === "manual" || (q.isRgb && q.standard));
   const lock = peer && lockOf(peer);
   if (lock) { pane._lockPending = false; copyStretch(peer, pane, lock); }
@@ -321,6 +326,10 @@ function onPaneEvent(type, pane, payload) {
       writeHash(); // the display standard is in the hash
       break;
     case "overlay": writeHash(); break;
+    case "adjust": // brightness / contrast: Lock stretch carries it to the group
+      if (state.lockStretch) for (const q of lockPeers(pane)) q.setAdjust(pane.p.adjust);
+      writeHash();
+      break;
     case "rgbopts": onRgbOptions(pane); break;
     case "cmap": break;
     case "diff": pane.refreshDiffOptions(); break;
@@ -539,6 +548,7 @@ async function restoreWorkspace(ws, name) {
     if (sp.bit != null) { pane.p.bit = sp.bit; pane._updateControls(); }
     const rs = pane.isRgb ? sp.stretch.ranges : null;
     pane.setStretch({ vmin: rs ? null : sp.stretch.vmin, vmax: rs ? null : sp.stretch.vmax, ranges: rs, scale: sp.stretch.scale });
+    pane.setAdjust(sp.adjust);
   }
   // difference pairings once every pane is open (the partner must exist)
   for (const sp of ws.panes) {
@@ -675,7 +685,7 @@ async function restoreFromHash(initial, parsed = parseHash(location.hash)) {
   const need = Math.max(state.layout, ...ids);
   if (need !== state.layout) setLayout(need);
   for (const id of ids) {
-    const { fileId, band, rgb, standard = null, overlay = false } = parsed.panes[id];
+    const { fileId, band, rgb, standard = null, overlay = false, adjust = null } = parsed.panes[id];
     const pane = panes[id - 1];
     if (pane.p.fileId === fileId) {
       if (rgb) { if (!pane.isRgb || pane.rgbNames.join() !== rgb.join()) pane.setRgb(rgb, true); }
@@ -685,6 +695,7 @@ async function restoreFromHash(initial, parsed = parseHash(location.hash)) {
       pane.setStandard(standard);
       if (!!pane.p.rgb.overlay !== !!overlay) pane.setOverlay(overlay);
     }
+    pane.setAdjust(adjust);
   }
   fitAll();
   setFocus(1);

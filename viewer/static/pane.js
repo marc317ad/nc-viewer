@@ -9,7 +9,8 @@ import { el, clear, fmtNum, numOrNull } from "./util.js";
 import { bboxFor, fitTo, zoomAt, panBy, screenToWorld, worldToScreen } from "./viewport.js";
 import { renderUrl, renderRgbUrl, loadImage, getTide } from "./api.js";
 import { groupBands, bandLabel, bandByName, initialBand, RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb,
-  standardsFor, activeStandard, standardChannelText, standardSummary } from "./state.js";
+  standardsFor, activeStandard, standardChannelText, standardSummary,
+  normAdjust, adjustIsIdentity, adjustFilter, adjustText, ADJUST_MIN, ADJUST_MAX } from "./state.js";
 import { drawGradient, STATUS_CLASSES, countRgb, css, MASK_RGB } from "./colorbar.js";
 
 const MAX_PX = 4096;
@@ -71,14 +72,31 @@ export class Pane {
     this.stdSel = el("select.pane-std", { title: "display mode: per-scene stretch or a fixed display standard", onchange: () => this.setStandard(this.stdSel.value || null, true) });
     this.overlayBtn = el("button.pane-overlay.toggle", { title: "outline the display mask: magenta = lagoon | ocean boundary, yellow = inlet blend zones", onclick: () => this.setOverlay(!p.rgb.overlay) }, "mask");
     this.infoEl = el("span.pane-info");
+    // brightness / contrast (any mode): a toggle in row 1 opens row 5 with two sliders.
+    // The sliders run on a log2 scale so 1 sits in the middle (0.25 .. 4).
+    this.adjBtn = el("button.pane-adj.toggle", { title: "brightness and contrast of the picture (any mode; the numbers do not change)", onclick: () => this.showAdjust(this.row5.classList.contains("hidden")) }, "b/c");
+    const slider = (key) => el("input.pane-adj-range", {
+      type: "range", min: String(Math.log2(ADJUST_MIN)), max: String(Math.log2(ADJUST_MAX)), step: "0.01", value: "0",
+      title: `${key}: double-click to reset`,
+      oninput: (e) => this.setAdjust({ ...this.p.adjust, [key]: 2 ** Number(e.target.value) }, true),
+      ondblclick: () => this.setAdjust({ ...this.p.adjust, [key]: 1 }, true),
+    });
+    this.brightIn = slider("brightness");
+    this.contrastIn = slider("contrast");
+    this.brightVal = el("span.pane-adj-val");
+    this.contrastVal = el("span.pane-adj-val");
+    this.adjReset = el("button.pane-adj-reset", { title: "back to brightness 1, contrast 1", onclick: () => this.setAdjust({ brightness: 1, contrast: 1 }, true) }, "reset");
 
-    this.row1 = el("div.ph-row", null, this.numEl, this.fileBtn, this.bandSel, this.rgbBtn, this.cmapSel, this.closeBtn);
+    this.row1 = el("div.ph-row", null, this.numEl, this.fileBtn, this.bandSel, this.rgbBtn, this.cmapSel, this.adjBtn, this.closeBtn);
     this.row2 = el("div.ph-row.ph-stretch", null, this.vminIn, this.vmaxIn, this.autoBtn, this.logBtn, this.bitSel, this.diffLabel);
     this.row3 = el("div.ph-row.ph-rgb.hidden", null, this.presetSel,
       el("span.ch-label.r", null, "R"), this.chSel.r, el("span.ch-label.g", null, "G"), this.chSel.g, el("span.ch-label.b", null, "B"), this.chSel.b,
       this.sharedBtn, this.gammaSel);
     this.row4 = el("div.ph-row.ph-mode.hidden", null, this.stdSel, this.overlayBtn, this.infoEl);
-    this.header = el("div.pane-header", null, this.row1, this.row2, this.row3, this.row4);
+    this.row5 = el("div.ph-row.ph-adjust.hidden", null,
+      el("span.pane-adj-label", null, "brightness"), this.brightIn, this.brightVal,
+      el("span.pane-adj-label", null, "contrast"), this.contrastIn, this.contrastVal, this.adjReset);
+    this.header = el("div.pane-header", null, this.row1, this.row2, this.row3, this.row4, this.row5);
 
     this.canvas = el("canvas.pane-canvas");
     this.ctx = this.canvas.getContext("2d");
@@ -99,6 +117,7 @@ export class Pane {
     this._ro.observe(this.body);
     this.refreshDiffOptions();
     this._updateControls();
+    this._updateAdjust();
   }
 
   _wireEvents() {
@@ -273,6 +292,31 @@ export class Pane {
     this._updateControls();
   }
 
+  /** Brightness / contrast of the picture ({brightness, contrast}; 1 / 1 = none). Redraws only: no new render. */
+  setAdjust(a, emit = false) {
+    this.p.adjust = normAdjust(a);
+    this._updateAdjust();
+    this.draw();
+    if (emit) this.opts.emit("adjust", this);
+  }
+
+  /** Show or hide the brightness / contrast sliders. */
+  showAdjust(on) { this.row5.classList.toggle("hidden", !on); this._updateAdjust(); }
+
+  _updateAdjust() {
+    const a = normAdjust(this.p.adjust), id = adjustIsIdentity(a), open = !this.row5.classList.contains("hidden");
+    this.brightIn.value = String(Math.log2(a.brightness));
+    this.contrastIn.value = String(Math.log2(a.contrast));
+    this.brightVal.textContent = a.brightness.toFixed(2);
+    this.contrastVal.textContent = a.contrast.toFixed(2);
+    this.adjBtn.classList.toggle("on", !id || open);
+    this.adjBtn.textContent = id ? "b/c" : `b ${a.brightness.toFixed(2)} c ${a.contrast.toFixed(2)}`;
+    this.adjBtn.title = (id ? "brightness and contrast of the picture" : `adjusted: ${adjustText(a)}`) + " (any mode; the numbers do not change)";
+    // the colour bar gets the same filter so the legend matches the picture
+    this.cbGrad.style.filter = adjustFilter(a);
+    this._updateInfo();
+  }
+
   setOverlay(on) {
     this.p.rgb.overlay = !!on;
     this._lastUrl = null;
@@ -318,7 +362,8 @@ export class Pane {
     const std = this.standard, t = this._tide;
     const tide = t && t.text ? t.text : "";
     const mode = std ? standardSummary(std) : "per-scene stretch";
-    this.infoEl.textContent = [tide, mode].filter(Boolean).join("  ·  ");
+    const adj = adjustText(this.p.adjust);
+    this.infoEl.textContent = [tide, mode, adj && `adjusted: ${adj}`].filter(Boolean).join("  ·  ");
     const tideTitle = t && t.station
       ? `tide: NOAA CO-OPS ${t.station} ${t.station_name || ""}${t.distance_km != null ? ` (${Number(t.distance_km).toFixed(0)} km)` : ""}${t.time_utc ? ` at ${t.time_utc} UTC` : ""}${t.current_source ? `\nflood/ebb: ${t.current_source}` : ""}${t.reason ? `\n${t.reason}` : ""}\na label only: it never changes the display`
       : `tide: ${t && t.reason ? t.reason : "a label only, it never changes the display"}`;
@@ -522,7 +567,9 @@ export class Pane {
       const tl = worldToScreen(this.view, this.w, this.h, xmin, ymax);
       const br = worldToScreen(this.view, this.w, this.h, xmax, ymin);
       ctx.imageSmoothingEnabled = false;
+      ctx.filter = adjustFilter(this.p.adjust); // brightness / contrast: the image only, not the markers
       ctx.drawImage(this.img, tl.px * dpr, tl.py * dpr, (br.px - tl.px) * dpr, (br.py - tl.py) * dpr);
+      ctx.filter = "none";
     }
     if (this.view && this.pin) this._drawMarker(this.pin, dpr, true);
     if (this.view && this.crosshair) this._drawMarker(this.crosshair, dpr, false);
@@ -607,6 +654,8 @@ export class Pane {
     show(this.bitSel, this.hasFile && kind === "flags" && !diff && !rgb);
     show(this.diffLabel, this.hasFile);
     show(this.closeBtn, this.hasFile);
+    show(this.adjBtn, this.hasFile);
+    if (!this.hasFile) this.row5.classList.add("hidden");
     show(this.row3, this.hasFile && rgb);
     show(this.row4, this.hasFile && rgb);
     show(this.sharedBtn, !fixed); show(this.gammaSel, !fixed);

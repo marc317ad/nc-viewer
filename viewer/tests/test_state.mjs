@@ -6,6 +6,7 @@ import {
   RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb, mapRgbByMatchKey, spectralFamilies, stretchLockKey, createPane,
   serializeWorkspace, parseWorkspace, WORKSPACE_VERSION,
   standardsFor, activeStandard, standardChannelText, standardSummary,
+  normAdjust, adjustIsIdentity, adjustFilter, adjustText, ADJUST_MIN, ADJUST_MAX,
 } from "../static/state.js";
 
 const band = (name, wl, fam = "Rrs", kind = "float") => ({
@@ -225,4 +226,31 @@ test("the display mode round-trips through the hash and a workspace", () => {
   // a single-band pane never carries a mode in the hash
   s.panes[0].rgb.enabled = false;
   assert.ok(!/m1=|o1=/.test(serializeHash(s)));
+});
+
+test("brightness / contrast: clamped, in the hash and the workspace, identity is invisible", () => {
+  assert.deepEqual(normAdjust(null), { brightness: 1, contrast: 1 });
+  assert.deepEqual(normAdjust({ brightness: 9, contrast: "0.1" }), { brightness: ADJUST_MAX, contrast: ADJUST_MIN });
+  assert.deepEqual(normAdjust({ brightness: "x", contrast: -2 }), { brightness: 1, contrast: 1 });
+  assert.equal(normAdjust({ brightness: 1.23456 }).brightness, 1.23);
+  assert.equal(adjustFilter({ brightness: 1, contrast: 1 }), "none");
+  assert.equal(adjustFilter({ brightness: 1.2, contrast: 1.5 }), "brightness(1.2) contrast(1.5)");
+  assert.equal(adjustText({ brightness: 1, contrast: 0.5 }), "contrast 0.50");
+  assert.ok(adjustIsIdentity(createPane(1).adjust));
+  const s = createState();
+  s.layout = 2;
+  Object.assign(s.panes[0], { fileId: "abc123", band: "Rrs_B03" });
+  Object.assign(s.panes[1], { fileId: "def456", band: "Rrs_B03", adjust: { brightness: 1.5, contrast: 2 },
+    rgb: { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1, standard: "s2tc-a", overlay: false } });
+  const h = serializeHash(s);
+  assert.ok(!/a1=/.test(h)); // no adjustment, nothing in the hash
+  const p = parseHash(h);
+  assert.equal(p.panes[1].adjust, undefined);
+  assert.deepEqual(p.panes[2].adjust, { brightness: 1.5, contrast: 2 });
+  assert.deepEqual(parseHash("#p1=abc:Rrs_B03&a1=7,junk").panes[1].adjust, { brightness: ADJUST_MAX, contrast: 1 });
+  s.panes[0].adjust = { brightness: 0.8, contrast: 1 }; // a single band takes it too
+  assert.deepEqual(parseHash(serializeHash(s)).panes[1].adjust, { brightness: 0.8, contrast: 1 });
+  const ws = parseWorkspace(JSON.parse(JSON.stringify(serializeWorkspace(s))));
+  assert.deepEqual(ws.panes.map((q) => q.adjust), [{ brightness: 0.8, contrast: 1 }, { brightness: 1.5, contrast: 2 }]);
+  assert.deepEqual(parseWorkspace({ panes: [{ id: 1, fileId: "abc" }] }).panes[0].adjust, { brightness: 1, contrast: 1 });
 });
