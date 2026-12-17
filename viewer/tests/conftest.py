@@ -369,10 +369,11 @@ def canon_path(synthetic_root) -> Path:
 
 
 @pytest.fixture(scope="session")
-def viewer_config(synthetic_root):
+def viewer_config(synthetic_root, tmp_path_factory):
     from viewer.server.config import RootSpec, ViewerConfig
     return ViewerConfig(roots=[RootSpec(str(synthetic_root["root"]), "test root")],
-                        cache_mb=64, open_browser=False, max_depth=4)
+                        cache_mb=64, open_browser=False, max_depth=4,
+                        workspaces_dir=str(tmp_path_factory.mktemp("workspaces")))
 
 
 @pytest.fixture(scope="session")

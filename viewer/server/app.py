@@ -6,13 +6,14 @@ the pinned module functions and serialise; no data logic lives here.
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query, Response
+from fastapi import Body, FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
@@ -24,6 +25,7 @@ from .cache import ArrayCache
 from .catalog import Catalog
 from .config import ViewerConfig
 from .dataset import STATUS_MEANINGS, DatasetHandle, DatasetRegistry
+from .workspaces import WorkspaceStore
 
 log = logging.getLogger("viewer")
 
@@ -343,6 +345,45 @@ def create_app(config: ViewerConfig) -> FastAPI:
         for key, (lo, hi) in zip(("X-Range-R", "X-Range-G", "X-Range-B"), ranges):
             headers[key] = f"{lo!r},{hi!r}"
         return Response(content=png, media_type="image/png", headers=headers)
+
+    # -- workspaces ----------------------------------------------------------
+    workspaces = WorkspaceStore(Path(config.workspaces_dir))
+    app.state.workspaces = workspaces
+
+    @app.get("/api/workspaces")
+    def api_workspaces():
+        return {"dir": str(workspaces.directory), "workspaces": workspaces.list()}
+
+    @app.get("/api/workspaces/{name}")
+    def api_workspace_get(name: str):
+        try:
+            doc = workspaces.get(name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise HTTPException(422, f"cannot read workspace {name!r}: {exc}")
+        if doc is None:
+            raise HTTPException(404, f"no saved workspace {name!r}")
+        return doc
+
+    @app.put("/api/workspaces/{name}")
+    def api_workspace_put(name: str, workspace: dict = Body(..., embed=True)):
+        try:
+            return workspaces.put(name, workspace)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        except OSError as exc:
+            raise HTTPException(500, f"cannot save workspace {name!r}: {exc}")
+
+    @app.delete("/api/workspaces/{name}")
+    def api_workspace_delete(name: str):
+        try:
+            gone = workspaces.delete(name)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc))
+        if not gone:
+            raise HTTPException(404, f"no saved workspace {name!r}")
+        return {"deleted": name}
 
     # -- frontend ------------------------------------------------------------
     @app.get("/", include_in_schema=False)

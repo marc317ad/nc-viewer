@@ -18,6 +18,8 @@ from typing import Iterable, List, Optional
 
 VIEWER_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ROOTS_FILE = VIEWER_DIR / "roots.json"
+#: Saved workspaces (one JSON per name); gitignored like roots.json.
+DEFAULT_WORKSPACES_DIR = VIEWER_DIR / "workspaces"
 
 
 @dataclass
@@ -51,6 +53,7 @@ class ViewerConfig:
     cache_mb: int = 2048
     max_depth: int = 4
     open_browser: bool = True
+    workspaces_dir: str = str(DEFAULT_WORKSPACES_DIR)
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -77,6 +80,7 @@ def load_config(
     cache_mb: Optional[int] = None,
     max_depth: Optional[int] = None,
     open_browser: Optional[bool] = None,
+    workspaces_dir: Optional[str] = None,
 ) -> ViewerConfig:
     """Build the effective configuration (see module docstring for precedence)."""
     cfg = ViewerConfig()
@@ -86,7 +90,7 @@ def load_config(
         file_roots = _roots_from_json(data)
         if file_roots:
             cfg.roots = file_roots
-        for key in ("host", "port", "cache_mb", "max_depth", "open_browser"):
+        for key in ("host", "port", "cache_mb", "max_depth", "open_browser", "workspaces_dir"):
             if key in data:
                 setattr(cfg, key, data[key])
     for r in extra_roots:
@@ -101,4 +105,7 @@ def load_config(
         cfg.max_depth = int(max_depth)
     if open_browser is not None:
         cfg.open_browser = bool(open_browser)
+    if workspaces_dir is not None:
+        cfg.workspaces_dir = str(workspaces_dir)
+    cfg.workspaces_dir = str(Path(cfg.workspaces_dir).expanduser())
     return cfg

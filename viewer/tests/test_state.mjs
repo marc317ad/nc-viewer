@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import {
   createState, serializeHash, parseHash,
   RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb, mapRgbByMatchKey, spectralFamilies, stretchLockKey, createPane,
+  serializeWorkspace, parseWorkspace, WORKSPACE_VERSION,
 } from "../static/state.js";
 
 const band = (name, wl, fam = "Rrs", kind = "float") => ({
@@ -98,4 +99,63 @@ test("stretchLockKey groups panes by nominal wavelength across products", () => 
   assert.equal(stretchLockKey(createPane(1)), null);
   assert.equal(stretchLockKey(pane(dsf, { band: "Rrs_B03", diff: { enabled: true, paneId: 2 } })), null);
   assert.equal(stretchLockKey(pane(dsf, { band: "nope" })), null);
+});
+
+test("a workspace round-trips everything a pane shows", () => {
+  const s = createState();
+  s.layout = 3; s.sync = true; s.linkBands = false; s.lockStretch = true; s.focusedPane = 2;
+  const grid = { space: "EPSG:32617" };
+  Object.assign(s.panes[0], { fileId: "aaa111", fileInfo: { ...dsf, path: "X:/a.nc", name: "a.nc", grid }, band: "Rrs_B04", cmap: "gray" });
+  s.panes[0].rgb = { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1.5 };
+  s.panes[0].stretch = { mode: "manual", vmin: null, vmax: null, ranges: { r: [0.001, 0.02], g: [0.002, 0.03], b: [0.003, 0.025] }, scale: "log" };
+  Object.assign(s.panes[1], { fileId: "bbb222", fileInfo: { ...dsf, path: "X:/b.nc", name: "b.nc", grid }, band: "Rrs_B03" });
+  s.panes[1].stretch = { mode: "manual", vmin: 0, vmax: 0.025, ranges: null, scale: "linear" };
+  Object.assign(s.panes[2], { fileId: "ccc333", fileInfo: { ...dsf, path: "X:/c.nc", name: "c.nc", grid }, band: "Rrs_B03" });
+  s.panes[2].diff = { enabled: true, paneId: 2, fileId: "bbb222", band: "Rrs_B03", vmax: 0.004 };
+  // pane 4 is outside the layout: not saved
+  Object.assign(s.panes[3], { fileId: "ddd444", fileInfo: { ...dsf, path: "X:/d.nc", name: "d.nc", grid: { space: "pixel" } }, band: "Rrs_B03" });
+  s.viewports = { "EPSG:32617": { cx: 530000, cy: 3150000, mpp: 25 }, pixel: { cx: 1, cy: 1, mpp: 1 } };
+  const ws = serializeWorkspace(s);
+  assert.equal(ws.version, WORKSPACE_VERSION);
+  assert.deepEqual(ws.panes.map((p) => p.id), [1, 2, 3]);
+  assert.deepEqual(Object.keys(ws.viewports), ["EPSG:32617"]);
+  assert.equal(ws.panes[0].path, "X:/a.nc");
+  // JSON round trip through the server is lossless
+  const back = parseWorkspace(JSON.parse(JSON.stringify(ws)));
+  assert.deepEqual(back, ws);
+  assert.deepEqual(back.panes[0].stretch.ranges, { r: [0.001, 0.02], g: [0.002, 0.03], b: [0.003, 0.025] });
+  assert.deepEqual(back.panes[2].diff, { paneId: 2, vmax: 0.004 });
+  // saving does not alias the live state
+  ws.panes[0].stretch.ranges.r[0] = 99;
+  assert.equal(s.panes[0].stretch.ranges.r[0], 0.001);
+});
+
+test("parseWorkspace drops or defaults malformed parts", () => {
+  assert.throws(() => parseWorkspace(null), /not a workspace/);
+  assert.throws(() => parseWorkspace([]), /not a workspace/);
+  assert.throws(() => parseWorkspace({ version: 99 }), /newer than this viewer/);
+  const w = parseWorkspace({
+    layout: 1, focusedPane: 4, sync: "yes",
+    panes: [
+      { id: 3, fileId: "ok1", band: "B", stretch: { vmin: 0.5, vmax: 0.1, scale: "weird", ranges: { r: [0, 1], g: [1, 0], b: [0, 1] } },
+        rgb: { gamma: -2 }, diff: { paneId: 3 }, bit: 1.5 },
+      { id: 3, fileId: "dup" },             // duplicate pane id
+      { id: 7, fileId: "x" },               // no such pane
+      { id: 1, fileId: "../etc" },          // not an id
+      "junk",
+    ],
+    viewports: { s: { cx: 1, cy: 2, mpp: 0 }, t: { cx: 1, cy: 2, mpp: 3 } },
+    paneViews: { 9: { cx: 1, cy: 2, mpp: 3 }, 3: { cx: 4, cy: 5, mpp: 6 } },
+  });
+  assert.equal(w.panes.length, 1);
+  const p = w.panes[0];
+  assert.equal(w.layout, 3);                // grown to fit pane 3
+  assert.equal(w.focusedPane, 1);           // 4 > layout
+  assert.equal(w.sync, true);               // non-boolean -> default
+  assert.deepEqual(p.stretch, { vmin: null, vmax: null, ranges: null, scale: "linear" });
+  assert.equal(p.rgb.gamma, 1);
+  assert.equal(p.diff, null);               // a pane cannot diff itself
+  assert.equal(p.bit, null);
+  assert.deepEqual(w.viewports, { t: { cx: 1, cy: 2, mpp: 3 } });
+  assert.deepEqual(w.paneViews, { 3: { cx: 4, cy: 5, mpp: 6 } });
 });

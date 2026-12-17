@@ -21,6 +21,8 @@ grouping come from, but any NetCDF file with 2-D variables opens.
 - `pixel_status`, `l2_flags`, `c2rcc_flags` and any `flag_masks` variable
   decoded: bit-count view, single-bit masks, the set flags under the cursor.
 - `A - B` differences with a symmetric diverging palette.
+- Named workspaces: save the panes, files, bands, composites, stretches,
+  views and toggles, and reopen them later exactly as they were left.
 - RGB false-colour composites from any three bands, with presets.
 - A metadata drawer with global attributes, variables, and band statistics
   with a histogram.
@@ -77,6 +79,7 @@ variable. Extra arguments pass through: `run_viewer.bat --root D:\other
 | `--cache-mb N` | in-memory band cache budget in MB (default 2048) |
 | `--max-depth N` | directory depth scanned below each root (default 4) |
 | `--no-browser` | do not open a browser tab |
+| `--workspaces-dir DIR` | where saved workspaces are kept (default `viewer/workspaces`) |
 | `--scan-only` | print the catalog summary and exit |
 | `--log-level L` | `debug`, `info` (default), `warning` or `error` |
 
@@ -95,7 +98,8 @@ To keep the roots permanently, copy `viewer/roots.example.json` to
   "port": 8765,
   "cache_mb": 2048,
   "max_depth": 4,
-  "open_browser": true
+  "open_browser": true,
+  "workspaces_dir": "D:/nc-viewer/viewer/workspaces"
 }
 ```
 
@@ -176,7 +180,8 @@ is kept on every pane). The `shared` button always tells which: typing a
 range switches it on, and toggling it returns the pane to auto (in a locked
 pane, the group follows). Without it, `auto` and
 `shared` are per pane: each file gets its own p2..p98, so the same value
-can show differently in two panes), **Fit**, **Refresh**, **Metadata** drawer, **?** shortcuts.
+can show differently in two panes), **Fit**, **Refresh**, **Workspace**
+(below), **Metadata** drawer, **?** shortcuts.
 
 **Status bar.** Cursor X/Y in the file's projected units, row/col, lon/lat,
 and for each pane the value under the cursor with its `pixel_status`
@@ -214,7 +219,8 @@ cannot be a diff partner; picking a diff or a single band leaves composite
 mode.
 
 **Keyboard.** `1`-`4` layout, `s` sync, `l` link bands, `k` lock stretch,
-`r` RGB composite, `c` catalog, `m` metadata, `F` fit all, `?` help; in a
+`r` RGB composite, `c` catalog, `m` metadata, `w` workspaces, `F` fit all,
+`?` help; in a
 pane: drag with the left or middle (wheel) button to pan, wheel to zoom at
 the cursor, double-click zoom 2x, `+`/`-` zoom, `0` fit, arrows pan.
 
@@ -223,6 +229,22 @@ the cursor, double-click zoom 2x, `+`/`-` zoom, `0` fit, arrows pan.
 link restores the panes. Shared and gamma are pane-local and not kept in
 the hash.
 
+**Workspaces.** **Workspace** in the topbar (or `w`) saves the current
+state under a name and lists the saved ones: click a name to reopen it.
+A workspace keeps the layout, the Sync / Link / Lock toggles, the focused
+pane, the views (pan and zoom), and for every visible pane its file (by id
+and by path, so a file opened by path outside the roots comes back too),
+band or RGB composite, min/max (locked and per-channel ranges included),
+log, gamma, shared, colormap, flag bit and difference pairing. Workspaces
+are JSON files on the computer running the viewer, one per name, in
+`viewer/workspaces/` (ignored by git; `--workspaces-dir` or
+`workspaces_dir` in the settings file moves them). Saving under an
+existing name asks before replacing it; a file that no longer exists is
+named in a banner and its pane is left empty. The topbar button and the
+browser tab show the name of the workspace last saved or opened. The
+server sends the page and its scripts with `Cache-Control: no-cache`, so
+after an update a plain reload runs the new code.
+
 ## Tests
 
 ```
@@ -230,7 +252,7 @@ python -m pytest -q
 node --test viewer/tests/test_viewport.mjs viewer/tests/test_state.mjs viewer/tests/test_api.mjs
 ```
 
-The Python suite (57 tests) writes small synthetic products to a temporary
+The Python suite (60 tests) writes small synthetic products to a temporary
 directory and needs no data. Two tests skip unless their extras are
 present: set `VIEWER_REAL_NC=<path to a product>` to run the real-file
 check, and install `matplotlib` to run the colormap regeneration check

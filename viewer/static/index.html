@@ -18,6 +18,7 @@
   <button id="btn-lock" class="toggle" title="the same numeric stretch (plus log, gamma, shared) for every pane showing the same band or composite; turning it on, or auto in a locked pane, takes that pane's range; composites lock one range with shared on, one per channel with shared off (k)">Lock stretch</button>
   <button id="btn-fit" title="fit every pane to its file bounds (F)">Fit</button>
   <button id="btn-refresh" title="rescan the data roots">Refresh</button>
+  <button id="btn-ws" title="save the current workspace, or reopen a saved one: files, bands, composites, stretches, views (w)">Workspace</button>
   <span class="spacer"></span>
   <button id="btn-meta" class="toggle" title="show/hide the metadata drawer (m)">Metadata</button>
   <button id="btn-help" title="keyboard shortcuts (?)">?</button>
@@ -48,10 +49,23 @@
       <tr><td><kbd>s</kbd> <kbd>l</kbd> <kbd>k</kbd></td><td>toggle Sync view / Link bands / Lock stretch</td></tr>
       <tr><td><kbd>r</kbd></td><td>toggle the RGB composite in the focused pane</td></tr>
       <tr><td><kbd>c</kbd> <kbd>m</kbd></td><td>toggle the Files / Metadata drawers</td></tr>
+      <tr><td><kbd>w</kbd></td><td>save or reopen a workspace</td></tr>
       <tr><td><kbd>?</kbd></td><td>this help</td></tr>
     </table>
     <p class="help-note">Catalog: click a file to open it in the focused pane, shift-click for the next pane; <em>Compare</em> on a scene opens DSFOPT and C2RCCOPT side by side. Empty min/max means auto p2..p98 (the values used appear as placeholders).</p>
     <p class="help-note"><strong>RGB</strong> in a pane header shows a false-colour composite: pick a preset (true colour, NIR, SWIR, red edge) or any three float bands for R, G, B. Each channel is stretched p2..p98 on its own; <em>shared</em> uses one range for all three, <em>γ</em> brightens the dark end, min/max apply to every channel. With Link bands on, the other panes follow by wavelength.</p>
+  </div>
+</div>
+<div id="ws" class="hidden">
+  <div class="help-box ws-box">
+    <div class="help-head"><strong>Workspaces</strong><button id="ws-close" title="close (Esc)">&times;</button></div>
+    <form id="ws-form" class="ws-save">
+      <input id="ws-name" type="text" placeholder="name for the current workspace" maxlength="80" autocomplete="off" spellcheck="false">
+      <button type="submit" title="save the layout, files, bands, composites, stretches, colormaps, diffs and views under this name">Save</button>
+    </form>
+    <div id="ws-msg" class="ws-msg"></div>
+    <div id="ws-list" class="ws-list"></div>
+    <p class="help-note">Click a name to reopen it as it was saved. A workspace keeps every visible pane's file (also outside the catalog roots), band or RGB composite, min/max (locked and per-channel ranges included), log, gamma, shared, colormap, flag bit and difference pairing, plus the layout, the views and the Sync / Link / Lock toggles. Saved on the computer running the viewer, in <span id="ws-dir" class="mono"></span>.</p>
   </div>
 </div>
 <script type="module" src="/static/app.js"></script>

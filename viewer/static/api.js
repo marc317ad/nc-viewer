@@ -142,3 +142,24 @@ export async function loadImage(url, signal) {
   }
   return { img, headers };
 }
+
+// -- workspaces -------------------------------------------------------------
+async function sendJson(method, url, body) {
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method,
+      headers: { Accept: "application/json", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+  } catch (e) {
+    throw new ApiError(`server unreachable (${e && e.message ? e.message : e})`, 0, url);
+  }
+  if (!resp.ok) throw new ApiError(await detailOf(resp), resp.status, url);
+  return resp.json();
+}
+const wsUrl = (name) => `/api/workspaces/${encodeURIComponent(name)}`;
+export const listWorkspaces = (signal) => getJson("/api/workspaces", signal);
+export const getWorkspace = (name, signal) => getJson(wsUrl(name), signal);
+export const saveWorkspace = (name, workspace) => sendJson("PUT", wsUrl(name), { workspace });
+export const deleteWorkspace = (name) => sendJson("DELETE", wsUrl(name));

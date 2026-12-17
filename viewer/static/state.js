@@ -234,3 +234,99 @@ export function applyHashFlags(state, parsed) {
   if (parsed.lockStretch != null) state.lockStretch = parsed.lockStretch;
   return state;
 }
+
+// -- workspaces ------------------------------------------------------------------
+// A saved workspace is everything needed to reopen the viewer as it was left:
+// layout, toggles, focused pane, the views, and per visible pane its file (id
+// and path, so it reopens even if the file is outside the catalog roots), band
+// or composite, colormap, flag bit, stretch (incl. per-channel ranges) and
+// diff pairing. Stored by the server as JSON; parseWorkspace is the only reader
+// and drops or defaults anything malformed.
+
+export const WORKSPACE_VERSION = 1;
+
+const finite = (v) => typeof v === "number" && Number.isFinite(v);
+const cloneView = (v) => (v && finite(v.cx) && finite(v.cy) && finite(v.mpp) && v.mpp > 0 ? { cx: v.cx, cy: v.cy, mpp: v.mpp } : null);
+const cloneRangesOrNull = (rs) => {
+  if (!rs || typeof rs !== "object") return null;
+  const out = {};
+  for (const ch of ["r", "g", "b"]) {
+    const r = rs[ch];
+    if (!Array.isArray(r) || r.length !== 2 || !finite(r[0]) || !finite(r[1]) || !(r[1] > r[0])) return null;
+    out[ch] = [r[0], r[1]];
+  }
+  return out;
+};
+
+/** The workspace of `state` (visible panes with a file only). */
+export function serializeWorkspace(state) {
+  const panes = visiblePanes(state).filter((p) => p.fileId).map((p) => ({
+    id: p.id,
+    fileId: p.fileId,
+    path: (p.fileInfo && p.fileInfo.path) || (p.entry && p.entry.path) || null,
+    name: (p.fileInfo && p.fileInfo.name) || (p.entry && p.entry.name) || null,
+    band: p.band,
+    cmap: p.cmap,
+    bit: p.bit,
+    rgb: { enabled: !!p.rgb.enabled, r: p.rgb.r, g: p.rgb.g, b: p.rgb.b, shared: !!p.rgb.shared, gamma: p.rgb.gamma },
+    stretch: { vmin: p.stretch.vmin, vmax: p.stretch.vmax, ranges: cloneRangesOrNull(p.stretch.ranges), scale: p.stretch.scale },
+    diff: p.diff.enabled ? { paneId: p.diff.paneId, vmax: p.diff.vmax } : null,
+  }));
+  const ids = new Set(panes.map((p) => p.id));
+  const spaces = new Set(visiblePanes(state).filter((p) => p.fileId).map(paneSpace).filter(Boolean));
+  const viewports = {}, paneViews = {};
+  for (const [s, v] of Object.entries(state.viewports || {})) if (spaces.has(s) && cloneView(v)) viewports[s] = cloneView(v);
+  for (const [id, v] of Object.entries(state.paneViews || {})) if (ids.has(Number(id)) && cloneView(v)) paneViews[id] = cloneView(v);
+  return {
+    version: WORKSPACE_VERSION,
+    layout: state.layout, sync: !!state.sync, linkBands: !!state.linkBands, lockStretch: !!state.lockStretch,
+    focusedPane: state.focusedPane, panes, viewports, paneViews,
+  };
+}
+
+/** A normalised workspace from stored JSON; throws an Error with a readable message when it is unusable. */
+export function parseWorkspace(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("not a workspace (expected a JSON object)");
+  if (obj.version != null && obj.version > WORKSPACE_VERSION) throw new Error(`workspace version ${obj.version} is newer than this viewer (${WORKSPACE_VERSION}); update the viewer`);
+  const bool = (v, d) => (typeof v === "boolean" ? v : d);
+  const str = (v) => (typeof v === "string" && v ? v : null);
+  const paneId = (v) => (Number.isInteger(v) && v >= 1 && v <= MAX_PANES ? v : null);
+  const panes = [];
+  const seen = new Set();
+  for (const sp of Array.isArray(obj.panes) ? obj.panes : []) {
+    if (!sp || typeof sp !== "object") continue;
+    const id = paneId(sp.id);
+    if (!id || seen.has(id) || typeof sp.fileId !== "string" || !/^[A-Za-z0-9_-]{1,64}$/.test(sp.fileId)) continue;
+    seen.add(id);
+    const rgb = sp.rgb && typeof sp.rgb === "object" ? sp.rgb : {};
+    const st = sp.stretch && typeof sp.stretch === "object" ? sp.stretch : {};
+    let vmin = finite(st.vmin) ? st.vmin : null, vmax = finite(st.vmax) ? st.vmax : null;
+    if (vmin == null || vmax == null || !(vmax > vmin)) vmin = vmax = null;
+    const diff = sp.diff && typeof sp.diff === "object" && paneId(sp.diff.paneId) && sp.diff.paneId !== id
+      ? { paneId: sp.diff.paneId, vmax: finite(sp.diff.vmax) && sp.diff.vmax > 0 ? sp.diff.vmax : null } : null;
+    panes.push({
+      id, fileId: sp.fileId, path: str(sp.path), name: str(sp.name), band: str(sp.band),
+      cmap: str(sp.cmap), bit: Number.isInteger(sp.bit) && sp.bit >= 0 ? sp.bit : null,
+      rgb: {
+        enabled: bool(rgb.enabled, false), r: str(rgb.r), g: str(rgb.g), b: str(rgb.b),
+        shared: bool(rgb.shared, false), gamma: finite(rgb.gamma) && rgb.gamma > 0 ? rgb.gamma : 1,
+      },
+      stretch: { vmin, vmax, ranges: cloneRangesOrNull(st.ranges), scale: st.scale === "log" ? "log" : "linear" },
+      diff,
+    });
+  }
+  panes.sort((a, b) => a.id - b.id);
+  const maxId = panes.reduce((m, p) => Math.max(m, p.id), 1);
+  let layout = Number.isInteger(obj.layout) && obj.layout >= 1 && obj.layout <= MAX_PANES ? obj.layout : maxId;
+  layout = Math.max(layout, maxId);
+  const viewports = {}, paneViews = {};
+  for (const [s, v] of Object.entries(obj.viewports && typeof obj.viewports === "object" ? obj.viewports : {})) if (cloneView(v)) viewports[s] = cloneView(v);
+  for (const [id, v] of Object.entries(obj.paneViews && typeof obj.paneViews === "object" ? obj.paneViews : {})) if (paneId(Number(id)) && cloneView(v)) paneViews[Number(id)] = cloneView(v);
+  const focused = paneId(obj.focusedPane);
+  return {
+    version: WORKSPACE_VERSION, layout,
+    sync: bool(obj.sync, true), linkBands: bool(obj.linkBands, true), lockStretch: bool(obj.lockStretch, false),
+    focusedPane: focused && focused <= layout ? focused : 1,
+    panes, viewports, paneViews,
+  };
+}

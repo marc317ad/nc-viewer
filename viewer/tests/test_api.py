@@ -323,3 +323,41 @@ def test_file_requests_scan_the_catalog_on_demand(viewer_config, dsfopt_path):
         assert len(scans) == 1
         assert c.get("/api/catalog", params={"refresh": 1}).status_code == 200
         assert len(scans) == 2
+
+
+# -- workspaces -----------------------------------------------------------------
+
+def test_workspace_save_list_open_delete(client):
+    ws = {"version": 1, "layout": 2, "sync": True, "panes": [
+        {"id": 1, "fileId": "abc", "path": "/x/a.nc", "name": "a.nc", "band": "Rrs_B03"},
+        {"id": 2, "fileId": "def", "path": "/x/b.nc", "name": "b.nc", "band": None,
+         "rgb": {"enabled": True, "r": "Rrs_B04", "g": "Rrs_B03", "b": "Rrs_B02", "shared": False, "gamma": 1.5},
+         "stretch": {"ranges": {"r": [0.001, 0.02], "g": [0.002, 0.03], "b": [0.003, 0.025]}, "scale": "linear"}},
+    ]}
+    r = client.put("/api/workspaces/Oct-Nov T17RNL (DSF)", json={"workspace": ws})
+    assert r.status_code == 200, r.text
+    assert r.json()["files"] == ["a.nc", "b.nc"] and r.json()["layout"] == 2
+    listed = client.get("/api/workspaces").json()["workspaces"]
+    assert [w["name"] for w in listed] == ["Oct-Nov T17RNL (DSF)"]
+    doc = client.get("/api/workspaces/Oct-Nov T17RNL (DSF)").json()
+    assert doc["workspace"] == ws and doc["name"] == "Oct-Nov T17RNL (DSF)" and doc["saved_at"] > 0
+    # saving again under the same name overwrites
+    ws2 = {**ws, "layout": 4}
+    assert client.put("/api/workspaces/Oct-Nov T17RNL (DSF)", json={"workspace": ws2}).status_code == 200
+    assert client.get("/api/workspaces/Oct-Nov T17RNL (DSF)").json()["workspace"]["layout"] == 4
+    assert len(client.get("/api/workspaces").json()["workspaces"]) == 1
+    assert client.delete("/api/workspaces/Oct-Nov T17RNL (DSF)").status_code == 200
+    assert client.get("/api/workspaces/Oct-Nov T17RNL (DSF)").status_code == 404
+    assert client.delete("/api/workspaces/Oct-Nov T17RNL (DSF)").status_code == 404
+
+
+def test_workspace_names_and_bodies_are_checked(client):
+    for bad in ["..", ".hidden", "con", "a\\b", "x" * 81, "trailing.", " "]:
+        r = client.put(f"/api/workspaces/{bad}", json={"workspace": {}})
+        assert r.status_code in (400, 404, 405), (bad, r.status_code)  # 404/405: the router refused the path
+        assert not any(w["name"] == bad for w in client.get("/api/workspaces").json()["workspaces"])
+    assert client.put("/api/workspaces/ok", json={"workspace": [1, 2]}).status_code == 422
+    big = {"panes": [{"fileId": "x" * 1000}] * 300}
+    r = client.put("/api/workspaces/big", json={"workspace": big})
+    assert r.status_code == 400 and "larger than" in r.json()["detail"]
+    assert client.get("/api/workspaces/big").status_code == 404

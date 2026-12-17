@@ -7,6 +7,7 @@ venv/
 
 # Local settings and data
 viewer/roots.json
+viewer/workspaces/
 *.nc
 
 # Editor and tool state

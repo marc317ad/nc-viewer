@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache-mb", type=int, default=None, help="band cache budget in MB (default 2048)")
     p.add_argument("--max-depth", type=int, default=None, help="directory depth to scan below each root (default 4)")
     p.add_argument("--no-browser", action="store_true", help="do not open the browser on start")
+    p.add_argument("--workspaces-dir", default=None, metavar="DIR",
+                   help="where saved workspaces are kept (default viewer/workspaces)")
     p.add_argument("--scan-only", action="store_true", help="scan the roots, print a summary and exit")
     p.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"])
     return p
@@ -40,6 +42,7 @@ def main(argv=None) -> int:
         host=args.host, port=args.port, cache_mb=args.cache_mb,
         max_depth=args.max_depth,
         open_browser=False if args.no_browser else None,
+        workspaces_dir=args.workspaces_dir,
     )
 
     if not config.roots:

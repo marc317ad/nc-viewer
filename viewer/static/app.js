@@ -5,9 +5,9 @@
 // URL-hash persistence, keyboard shortcuts, error reporting).
 
 import { el, clear, fmtNum, fmtCoord, debounce, inTextField } from "./util.js";
-import { createState, visiblePanes, paneSpace, bandByName, bandByMatchKey, mapRgbByMatchKey, stretchLockKey, serializeHash, parseHash, applyHashFlags, MAX_PANES } from "./state.js";
+import { createState, visiblePanes, paneSpace, bandByName, bandByMatchKey, mapRgbByMatchKey, stretchLockKey, serializeHash, parseHash, applyHashFlags, serializeWorkspace, parseWorkspace, MAX_PANES } from "./state.js";
 import { rowColAt } from "./viewport.js";
-import { getConfig, getColormaps, getCatalog, getBands, getValue, openPath } from "./api.js";
+import { getConfig, getColormaps, getCatalog, getBands, getValue, openPath, listWorkspaces, getWorkspace, saveWorkspace, deleteWorkspace } from "./api.js";
 import { Pane, fileLabel } from "./pane.js";
 import { CatalogView } from "./catalog.js";
 import { MetaDrawer } from "./meta.js";
@@ -23,6 +23,7 @@ let colormaps = FALLBACK_CMAPS;
 let catalogView, metaDrawer;
 let pinned = null;                  // {x, y, space} or null
 let valueSeq = 0;
+let currentWorkspace = null;       // name of the workspace last saved or opened
 
 // -- status bar / errors ----------------------------------------------------------
 const status = {
@@ -435,14 +436,134 @@ async function openByPath(path) {
   }
 }
 
+// -- workspaces -------------------------------------------------------------------------------
+function wsMsg(text, isError = false) { const m = $("ws-msg"); m.textContent = text || ""; m.classList.toggle("error", !!isError); }
+function setCurrentWorkspace(name) {
+  currentWorkspace = name || null;
+  $("btn-ws").textContent = currentWorkspace ? `Workspace: ${currentWorkspace}` : "Workspace";
+  document.title = currentWorkspace ? `${currentWorkspace} - NetCDF viewer` : "NetCDF viewer";
+}
+function closeWsDialog() { $("ws").classList.add("hidden"); }
+async function openWsDialog() {
+  $("ws").classList.remove("hidden");
+  $("ws-name").value = currentWorkspace || "";
+  $("ws-name").focus(); $("ws-name").select();
+  await refreshWsList();
+}
+async function refreshWsList() {
+  const list = clear($("ws-list"));
+  wsMsg("");
+  let r;
+  try { r = await listWorkspaces(); } catch (e) { wsMsg(e.message, true); return null; }
+  $("ws-dir").textContent = r.dir || "";
+  if (!r.workspaces.length) list.append(el("div.ws-empty", null, "no saved workspaces yet"));
+  for (const w of r.workspaces) {
+    const files = w.files || [];
+    const when = w.saved_at ? new Date(w.saved_at * 1000).toLocaleString() : "";
+    list.append(el("div.ws-row" + (w.name === currentWorkspace ? ".current" : ""), null,
+      el("button.ws-open", { title: `open "${w.name}"\n${files.join("\n")}`, onclick: () => openWorkspace(w.name) }, w.name),
+      el("span.ws-info", { title: files.join("\n") }, `${files.length} file${files.length === 1 ? "" : "s"}, ${w.layout || "?"} pane layout · ${when}`),
+      el("button.ws-del", { title: `delete "${w.name}"`, onclick: () => removeWorkspace(w.name) }, "×")));
+  }
+  return r.workspaces;
+}
+async function saveCurrentWorkspace() {
+  const name = $("ws-name").value.trim();
+  if (!name) { wsMsg("type a name first", true); $("ws-name").focus(); return; }
+  const ws = serializeWorkspace(state);
+  if (!ws.panes.length) { wsMsg("no visible pane has a file: nothing to save", true); return; }
+  try {
+    const known = (await listWorkspaces()).workspaces;
+    const clash = known.find((w) => w.name.toLowerCase() === name.toLowerCase());
+    if (clash && clash.name !== currentWorkspace && !confirm(`Replace the saved workspace "${clash.name}"?`)) return;
+    const saved = await saveWorkspace(name, ws);
+    setCurrentWorkspace(saved.name);
+    status.msg(`workspace "${saved.name}" saved (${ws.panes.length} pane${ws.panes.length === 1 ? "" : "s"})`);
+    await refreshWsList();
+    wsMsg(`saved "${saved.name}"`);
+  } catch (e) { wsMsg(e.message, true); }
+}
+async function removeWorkspace(name) {
+  if (!confirm(`Delete the saved workspace "${name}"? This cannot be undone.`)) return;
+  try {
+    await deleteWorkspace(name);
+    if (currentWorkspace === name) setCurrentWorkspace(null);
+    await refreshWsList();
+    wsMsg(`deleted "${name}"`);
+  } catch (e) { wsMsg(e.message, true); }
+}
+async function openWorkspace(name) {
+  wsMsg(`opening "${name}"…`);
+  let ws;
+  try { ws = parseWorkspace((await getWorkspace(name)).workspace); } catch (e) { wsMsg(e.message, true); return; }
+  closeWsDialog();
+  await restoreWorkspace(ws, name);
+}
+/** Reopen a parsed workspace. Link bands and Lock stretch stay off while the panes are filled (they
+ *  would re-band or re-stretch panes half-way); the saved stretches already agree, so Lock is set
+ *  back without re-seeding. */
+async function restoreWorkspace(ws, name) {
+  status.msg(`opening workspace "${name}"…`);
+  clearPin();
+  state.linkBands = false; state.lockStretch = false;
+  const wanted = new Set(ws.panes.map((sp) => sp.id));
+  for (const pane of panes) {
+    if (pane.p.diff.enabled) pane.setDiff(null, true);
+    if (pane.hasFile && !wanted.has(pane.id)) pane.clearFile();
+  }
+  setLayout(ws.layout);
+  const missing = [];
+  for (const sp of ws.panes) {
+    const pane = panes[sp.id - 1];
+    let entry = entries.get(sp.fileId) || null, id = sp.fileId;
+    if (!entry && sp.path) {
+      // outside the catalog (opened by path) or the roots changed: register it again by path
+      try { entry = await openPath(sp.path); entries.set(entry.id, entry); catalogView.addEntry(entry); id = entry.id; } catch { /* reported below */ }
+    }
+    const rgb = sp.rgb.enabled && sp.rgb.r && sp.rgb.g && sp.rgb.b ? [sp.rgb.r, sp.rgb.g, sp.rgb.b] : null;
+    const ok = entry || id ? await openFile(sp.id, entry, { band: sp.band, fileId: id, rgb }) : false;
+    if (!ok) { missing.push(sp.name || sp.path || sp.fileId); if (pane.hasFile) pane.clearFile(); continue; }
+    pane.setRgbOptions({ shared: sp.rgb.shared, gamma: sp.rgb.gamma });
+    if (sp.cmap) pane.setCmap(sp.cmap);
+    if (sp.bit != null) { pane.p.bit = sp.bit; pane._updateControls(); }
+    const rs = pane.isRgb ? sp.stretch.ranges : null;
+    pane.setStretch({ vmin: rs ? null : sp.stretch.vmin, vmax: rs ? null : sp.stretch.vmax, ranges: rs, scale: sp.stretch.scale });
+  }
+  // difference pairings once every pane is open (the partner must exist)
+  for (const sp of ws.panes) {
+    const pane = panes[sp.id - 1];
+    if (!sp.diff || !pane.hasFile) continue;
+    pane.p.diff.vmax = sp.diff.vmax;
+    pane.setDiff(sp.diff.paneId, true);
+    if (sp.cmap) pane.setCmap(sp.cmap);
+  }
+  // toggles and views as saved
+  state.sync = ws.sync; $("btn-sync").classList.toggle("on", state.sync);
+  state.viewports = { ...ws.viewports }; state.paneViews = { ...ws.paneViews };
+  for (const pane of panes) {
+    if (!pane.hasFile || pane.el.classList.contains("hidden")) continue;
+    const v = viewFor(pane.p);
+    if (v) pane.setView(v); else ensureView(pane, true);
+  }
+  setLink(ws.linkBands);
+  state.lockStretch = ws.lockStretch; $("btn-lock").classList.toggle("on", state.lockStretch);
+  for (const q of panes) q.refreshDiffOptions();
+  setFocus(Math.min(ws.focusedPane, state.layout));
+  markOpenFiles(); writeHash();
+  setCurrentWorkspace(name);
+  if (missing.length) showError(`workspace "${name}": could not open ${missing.join(", ")}`, { banner: true });
+  else status.msg(`workspace "${name}" opened`);
+}
+
 // -- keyboard / help -------------------------------------------------------------------------------
 function onKey(e) {
-  if (e.key === "Escape") { if (!$("help").classList.contains("hidden")) $("help").classList.add("hidden"); else clearPin(); return; }
+  if (e.key === "Escape") { if (!$("ws").classList.contains("hidden")) closeWsDialog(); else if (!$("help").classList.contains("hidden")) $("help").classList.add("hidden"); else clearPin(); return; }
   if (inTextField(e) || e.ctrlKey || e.metaKey || e.altKey) return;
   switch (e.key) {
     case "c": toggleDrawer("catalog"); break;
     case "m": toggleDrawer("meta"); break;
     case "?": $("help").classList.toggle("hidden"); break;
+    case "w": if ($("ws").classList.contains("hidden")) openWsDialog(); else closeWsDialog(); break;
     case "s": setSync(!state.sync); break;
     case "l": setLink(!state.linkBands); break;
     case "k": setLock(!state.lockStretch); break;
@@ -508,6 +629,10 @@ async function boot() {
   $("btn-link").onclick = () => setLink(!state.linkBands);
   $("btn-lock").onclick = () => setLock(!state.lockStretch);
   $("btn-refresh").onclick = () => refreshCatalog(true);
+  $("btn-ws").onclick = () => openWsDialog();
+  $("ws-close").onclick = () => closeWsDialog();
+  $("ws").addEventListener("click", (e) => { if (e.target === $("ws")) closeWsDialog(); });
+  $("ws-form").addEventListener("submit", (e) => { e.preventDefault(); saveCurrentWorkspace(); });
   $("btn-fit").onclick = () => fitAll();
   $("btn-files").onclick = () => toggleDrawer("catalog");
   $("btn-meta").onclick = () => toggleDrawer("meta");
