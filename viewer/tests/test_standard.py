@@ -381,3 +381,36 @@ def test_prefetch_makes_one_request_per_station_year(tmp_path, monkeypatch):
     jan = json.loads((tmp_path / "hilo_8722213_202501.json").read_text())
     assert len(jan) == 31 and all(r["t"].startswith("2025-01") for r in jan)
     assert src.prefetch(2024, 11, 2025, 3, pause_s=0, log_fn=lambda *_: None) == 0   # all cached now
+
+
+def test_land_mask_maps_by_coordinates_and_unhatches_land(client, dsf, tmp_path):
+    from viewer.server import landmask as lm
+    from viewer.server.dataset import Grid
+    # a 4 x 5 land tile on a 20 m lattice; a file grid offset by one pixel and at 20 m
+    land = np.zeros((4, 5), dtype=bool); land[1, 2] = True; land[3, 4] = True
+    Image.fromarray(land).convert("1").save(tmp_path / "t.land.png")
+    (tmp_path / "t.land.json").write_text(json.dumps({"epsg": 32617, "x0": 110.0, "y0": 990.0, "dx": 20.0, "dy": -20.0,
+                                                      "shape": [4, 5]}), encoding="utf-8")
+    tiles = lm.load_land(tmp_path)
+    assert len(tiles) == 1 and tiles[0].land.sum() == 2
+    g = Grid(kind="projected", crs="EPSG:32617", space="EPSG:32617", x0=120.0, dx=20.0, y0=1000.0, dy=-20.0,
+             units="m", bounds=(120.0, 920.0, 200.0, 1000.0), has_latlon=False, ny=4, nx=4)
+    on = lm.land_on_grid(tiles, g)              # file col c has centre 130 + 20c -> tile col c + 1
+    assert on.shape == (4, 4) and on[1, 1] and on[3, 3] and on.sum() == 2
+    other = Grid(**{**g.__dict__, "crs": "EPSG:32618", "space": "EPSG:32618"})
+    assert lm.land_on_grid(tiles, other) is None
+    # the endpoint: with every flagged pixel declared land, flagged=1 hatches nothing
+    p = {"file": dsf["id"], "r": "Rrs_B8A", "g": "Rrs_B04", "b": "Rrs_B03", "bbox": "583860,2998790,585460,3000000",
+         "w": 80, "h": 60}
+    cache = client.app.state.land_cache
+    plain = np.asarray(_png(client.get("/api/render_rgb", params=p)))
+    old = cache._tiles
+    try:
+        cache._items.clear()
+        cache._tiles = [lm.LandTile(name="all", epsg=32617, x0=-1e7, y0=1e7, dx=1e7, dy=-1e7,
+                                    land=np.ones((3, 3), dtype=bool))]
+        img = np.asarray(_png(client.get("/api/render_rgb", params={**p, "flagged": 1})))
+        assert (img[..., 3] == plain[..., 3]).all()
+    finally:
+        cache._tiles = old
+        cache._items.clear()

@@ -1,0 +1,18 @@
+{
+ "tile": "T17RNK",
+ "epsg": 32617,
+ "x0": 583870.0,
+ "y0": 2999990.0,
+ "dx": 20.0,
+ "dy": -20.0,
+ "shape": [
+  454,
+  764
+ ],
+ "source": {
+  "rule": "flagged (pixel_status) in >= 90% of the clear QC-pass scenes that saw the pixel (seen >= 7); out-of-scene excluded",
+  "scenes": 7,
+  "date": "2026-12-17",
+  "record": "imagery_downloader docs/analysis/2026-12-17-s2-standard-truecolour/landmask"
+ }
+}

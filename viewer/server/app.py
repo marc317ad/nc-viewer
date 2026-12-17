@@ -22,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from .. import __version__
 from ..launch import code_fingerprint
 from . import colormaps as cmaps
+from . import landmask as land_mod
 from . import render as render_mod
 from . import standard as std_mod
 from . import stats as stats_mod
@@ -395,6 +396,9 @@ def create_app(config: ViewerConfig) -> FastAPI:
                               for s in standards.values()],
                 "mask": (_mask_path(None).name if _mask_path(None) else None)}
 
+    land_cache = land_mod.LandCache()
+    app.state.land_cache = land_cache
+
     def _flagged_raster(handle) -> Optional[np.ndarray]:
         """Pixels flagged inside the processing area (``pixel_status`` bit
         *flagged* set, *outside_aoi* not set, not outside the swath) as
@@ -421,6 +425,10 @@ def create_app(config: ViewerConfig) -> FastAPI:
                 out &= ((fl >> int(np.asarray(exp).ravel()[0])) & 1) == 0
             except (KeyError, TypeError, ValueError, IndexError):
                 pass
+        # land is flagged too (no land class): leave it dark, using the archive land mask
+        land = land_cache.get(handle.grid)
+        if land is not None and land.shape == out.shape:
+            out &= ~land
         return out.astype(np.float32)
 
     def _render_standard(handle, names, arrays, box, w, h, name, overlay, t0, manual, exposure=0.0, flagged=False):

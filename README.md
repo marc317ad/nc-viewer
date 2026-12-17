@@ -278,12 +278,15 @@ are directly comparable; the info line and the legend (which shows the
 scaled range) say which exposure is on. Lock stretch carries it, and it is
 kept in the URL hash (`e<N>=-1`) and in workspaces.
 
-**flagged** (composites) paints the pixels the product flagged inside its
-processing area as grey hatching: surf and whitewater, glint, haze, and
-also land, which these products flag the same way (there is no separate
-land class). Pixels outside the area, outside the sensor swath (ACOLITE's
-`outofscene` bit) and missing data stay dark. Off by default; kept in the
-hash (`f<N>=1`) and in workspaces.
+**flagged** (composites) paints the pixels the product flagged over water
+inside its processing area as grey hatching: surf and whitewater, glint,
+cloud and haze. These products flag land the same way (there is no land
+class), so land is taken out with a fixed land mask per Sentinel-2 tile
+(`viewer/standards/land/*.land.png` + `.land.json`): pixels flagged in at
+least 90 % of clear archive scenes. Land, pixels outside the area, outside
+the sensor swath (ACOLITE's `outofscene` bit) and missing data stay dark.
+Intertidal flats count as water, so they are hatched when exposed. Off by
+default; kept in the hash (`f<N>=1`) and in workspaces.
 
 **mask** outlines the mask on any composite (magenta: lagoon | ocean
 boundary; yellow: blend zones). The server rasterizes the vector mask to
