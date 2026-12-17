@@ -6,6 +6,7 @@ the pinned module functions and serialise; no data logic lives here.
 
 from __future__ import annotations
 
+import datetime as _dt
 import json
 import logging
 import threading
@@ -13,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Optional
 
+import numpy as np
 from fastapi import Body, FastAPI, HTTPException, Query, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -21,7 +23,9 @@ from .. import __version__
 from ..launch import code_fingerprint
 from . import colormaps as cmaps
 from . import render as render_mod
+from . import standard as std_mod
 from . import stats as stats_mod
+from . import tide as tide_mod
 from .cache import ArrayCache
 from .catalog import Catalog
 from .config import ViewerConfig
@@ -303,8 +307,17 @@ def create_app(config: ViewerConfig) -> FastAPI:
         shared: int = 0,
         scale: str = Query("linear", pattern="^(linear|log)$"),
         gamma: float = 1.0,
+        standard: Optional[str] = None,
+        overlay: int = 0,
     ):
         """False-colour composite of three float bands of one file (R, G, B).
+
+        ``standard=<name>`` renders with a fixed display standard instead
+        (``/api/standards``): its numbers replace every range, ``shared``,
+        ``scale`` and ``gamma``; the three bands must carry the standard's
+        channel match keys. ``overlay=1`` outlines the display mask
+        (magenta: lagoon|ocean, yellow: inlet blend zones). The response
+        names the standard in ``X-Standard``.
 
         Each channel is stretched over its own ``[min, max]``; a missing bound
         comes from that band's p2 / p98. ``shared=1`` applies one range (the
@@ -321,6 +334,9 @@ def create_app(config: ViewerConfig) -> FastAPI:
                 raise HTTPException(400, f"rgb channels must be float bands; {name!r} is {info.kind}")
         arrays = [_read(handle, name) for name in names]
         t0 = time.perf_counter()
+        if standard or overlay:
+            return _render_standard(handle, names, arrays, box, w, h, standard, bool(overlay), t0,
+                                    (rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma))
         bounds = [(rmin, rmax), (gmin, gmax), (bmin, bmax)]
         ranges = []
         try:
@@ -347,6 +363,137 @@ def create_app(config: ViewerConfig) -> FastAPI:
         for key, (lo, hi) in zip(("X-Range-R", "X-Range-G", "X-Range-B"), ranges):
             headers[key] = f"{lo!r},{hi!r}"
         return Response(content=png, media_type="image/png", headers=headers)
+
+    # -- display standards ----------------------------------------------------
+    standards = std_mod.load_standards()
+    mask_cache = std_mod.MaskCache()
+    app.state.standards = standards
+    app.state.mask_cache = mask_cache
+
+    def _mask_path(std: Optional[std_mod.Standard]) -> Optional[Path]:
+        names = [std.mask] if std is not None and std.mask else [x.mask for x in standards.values() if x.mask]
+        for n in names:
+            p = std_mod.STANDARDS_DIR / n
+            if p.is_file():
+                return p
+        return None
+
+    @app.get("/api/standards")
+    def api_standards():
+        return {"standards": [dict(s.to_dict(), mask_available=bool(_mask_path(s)) if s.mask else None)
+                              for s in standards.values()],
+                "mask": (_mask_path(None).name if _mask_path(None) else None)}
+
+    def _render_standard(handle, names, arrays, box, w, h, name, overlay, t0, manual):
+        std = None
+        if name:
+            std = standards.get(name)
+            if std is None:
+                raise HTTPException(404, f"unknown display standard {name!r}; available: {', '.join(standards) or 'none'}")
+            keys = [_band(handle, n).match_key for n in names]
+            if keys != list(std.channels):
+                raise HTTPException(400, f"standard {name!r} is for channels {'/'.join(std.channels)}, "
+                                         f"this composite is {'/'.join(str(k) for k in keys)}")
+        needs_mask = overlay or (std is not None and std.kind == "two_domain")
+        mask = None
+        if needs_mask:
+            mp = _mask_path(std)
+            if mp is None:
+                raise HTTPException(404, "the display mask file is missing")
+            try:
+                mask = mask_cache.get(mp, handle.grid)
+            except ValueError as exc:
+                raise HTTPException(400, str(exc))
+        try:
+            sampled = [render_mod.sample_to_grid(a, handle.grid, box, w, h) for a in arrays]
+            if std is not None:
+                wsm = render_mod.sample_to_grid(mask.w, handle.grid, box, w, h) if std.kind == "two_domain" else None
+                rgba = std_mod.to_rgba(std_mod.apply_standard(std, sampled, wsm))
+            else:
+                # overlay on the ordinary per-scene / manual stretch
+                rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma = manual
+                ranges = []
+                for nm, (lo, hi) in zip(names, [(rmin, rmax), (gmin, gmax), (bmin, bmax)]):
+                    if lo is None or hi is None:
+                        st = stats_mod.band_stats(handle, nm)
+                        lo = st.get("p2") if lo is None else lo
+                        hi = st.get("p98") if hi is None else hi
+                    ranges.append((float(lo if lo is not None else 0.0), float(hi if hi is not None else 1.0)))
+                if shared:
+                    ranges = [(min(r[0] for r in ranges), max(r[1] for r in ranges))] * 3
+                glut = render_mod._gamma_lut(gamma)
+                rgba = np.zeros((h, w, 4), dtype=np.uint8)
+                valid = np.ones((h, w), dtype=bool)
+                for ch, (v, (lo, hi)) in enumerate(zip(sampled, ranges)):
+                    idx, ok = render_mod.stretch_to_bytes(v, lo, hi, scale)
+                    rgba[..., ch] = glut[idx] if glut is not None else idx
+                    valid &= ok
+                rgba[..., 3] = np.where(valid, 255, 0)
+                rgba[~valid, :3] = 0
+            if overlay:
+                cls = render_mod.sample_to_grid(mask.cls.astype(np.float32), handle.grid, box, w, h)
+                std_mod.draw_overlay(rgba, cls)
+            png = render_mod.encode_png(rgba)
+        except HTTPException:
+            raise
+        except (ValueError, KeyError) as exc:
+            raise HTTPException(400, str(exc))
+        headers = {"Cache-Control": "no-store", "X-Render-Ms": f"{(time.perf_counter() - t0) * 1000:.1f}"}
+        if std is not None:
+            headers["X-Standard"] = std.name
+        else:
+            for key, (lo, hi) in zip(("X-Range-R", "X-Range-G", "X-Range-B"), ranges):
+                headers[key] = f"{lo!r},{hi!r}"
+        return Response(content=png, media_type="image/png", headers=headers)
+
+    # -- tide label ----------------------------------------------------------------
+    tide_src = tide_mod.TideSource(Path(config.tide_cache_dir), online=config.tide_online)
+    app.state.tide = tide_src
+
+    def _acquired(handle, file_id: str) -> Optional[_dt.datetime]:
+        raw = (getattr(handle, "_global_attrs", {}) or {}).get("isodate")
+        if raw:
+            try:
+                t = _dt.datetime.fromisoformat(str(raw).strip().replace("Z", "+00:00"))
+                return t if t.tzinfo else t.replace(tzinfo=_dt.timezone.utc)
+            except ValueError:
+                pass
+        try:
+            stamp = catalog.get(file_id).datetime
+        except Exception:
+            stamp = None
+        if stamp:
+            try:
+                return _dt.datetime.fromisoformat(stamp).replace(tzinfo=_dt.timezone.utc)
+            except ValueError:
+                return None
+        return None
+
+    @app.get("/api/files/{file_id}/tide")
+    def api_tide(file_id: str, x: Optional[float] = None, y: Optional[float] = None):
+        """Tide label at the acquisition time for the station nearest world
+        point (x, y) in the file's CRS (default: the file's centre)."""
+        handle = _handle(file_id)
+        if not tide_src.stations:
+            return {"available": False, "reason": "no tide stations configured", "text": ""}
+        when = _acquired(handle, file_id)
+        if when is None:
+            return {"available": False, "reason": "acquisition time unknown", "text": "tide: acquisition time unknown"}
+        g = handle.grid
+        if g.kind != "projected" or not g.crs:
+            return {"available": False, "reason": "file has no projected grid", "text": ""}
+        if x is None or y is None:
+            x = (g.bounds[0] + g.bounds[2]) / 2
+            y = (g.bounds[1] + g.bounds[3]) / 2
+        try:
+            from pyproj import CRS, Transformer
+            lon, lat = Transformer.from_crs(CRS.from_user_input(g.crs), "EPSG:4326", always_xy=True).transform(x, y)
+            lbl = tide_src.label(when, lat, lon)
+        except Exception as exc:  # network, cache, projection
+            log.warning("tide label failed for %s: %s", file_id, exc)
+            lbl = {"available": False, "reason": f"tide unavailable: {exc}"}
+        lbl["text"] = tide_mod.short_text(lbl)
+        return lbl
 
     # -- workspaces ----------------------------------------------------------
     workspaces = WorkspaceStore(Path(config.workspaces_dir))

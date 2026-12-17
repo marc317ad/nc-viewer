@@ -1,0 +1,16 @@
+{
+  "description": "NOAA CO-OPS prediction stations at the Indian River Lagoon inlets, for the tide label (label only: tide never changes the display). Confirmed against the CO-OPS metadata API (types tidepredictions, currentpredictions) on 2026-12-17. lag_minutes: slack water follows high water by after_high and low water by after_low, measured at Fort Pierce (current station FPI0901 bin 9 against tide station 8722213, Jan-Mar 2025: medians 135 and 161 min); used as an estimate at the inlets that have no current station.",
+  "max_distance_km": 60,
+  "stations": [
+    {"id": "8721147", "name": "Ponce de Leon Inlet", "inlet": "Ponce", "lat": 29.0633, "lon": -80.9158,
+     "lag_minutes": {"after_high": 135, "after_low": 161}},
+    {"id": "8721604", "name": "Port Canaveral (Trident Pier)", "inlet": "Port Canaveral", "lat": 28.4158, "lon": -80.5931,
+     "stage_only": true, "note": "lock: no tidal flow to the lagoon"},
+    {"id": "8722004", "name": "Sebastian Inlet bridge", "inlet": "Sebastian", "lat": 27.8600, "lon": -80.4483,
+     "lag_minutes": {"after_high": 135, "after_low": 161}},
+    {"id": "8722213", "name": "Fort Pierce Inlet, Binney Dock", "inlet": "Fort Pierce", "lat": 27.4683, "lon": -80.3000,
+     "current": {"id": "FPI0901", "bin": 9}, "lag_minutes": {"after_high": 135, "after_low": 161}},
+    {"id": "8722375", "name": "South Point, St. Lucie Inlet", "inlet": "St Lucie", "lat": 27.1583, "lon": -80.1567,
+     "lag_minutes": {"after_high": 135, "after_low": 161}}
+  ]
+}

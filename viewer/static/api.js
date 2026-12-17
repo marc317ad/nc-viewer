@@ -67,6 +67,9 @@ export const getColormaps = (signal) => getJson("/api/colormaps", signal);
 export const getCatalog = (refresh = false, signal) => getJson(`/api/catalog?refresh=${refresh ? 1 : 0}`, signal);
 export const openPath = (path, signal) => getJson(`/api/open?${q({ path })}`, signal);
 export const getBands = (id, signal) => getJson(`/api/files/${encodeURIComponent(id)}/bands`, signal);
+export const getStandards = (signal) => getJson("/api/standards", signal);
+export const getTide = (id, x, y, signal) =>
+  getJson(`/api/files/${encodeURIComponent(id)}/tide?${q({ x, y })}`, signal);
 export const getMeta = (id, signal) => getJson(`/api/files/${encodeURIComponent(id)}/meta`, signal);
 export const getStats = (id, band, signal) =>
   getJson(`/api/files/${encodeURIComponent(id)}/bands/${encodeURIComponent(band)}/stats`, signal);
@@ -96,7 +99,9 @@ export function renderUrl({ file, band, bbox, w, h, op, file2, band2, vmin, vmax
  * file). Per-channel bounds (rmin..bmax) are omitted when null (server uses
  * p2..p98); `shared` sends 1; `gamma` is omitted when 1.
  */
-export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma }) {
+export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma, standard, overlay }) {
+  // a fixed display standard replaces every range, shared, scale and gamma
+  if (standard) return "/api/render_rgb?" + q({ file, r, g, b, bbox: bbox.map((v) => String(v)), w: Math.round(w), h: Math.round(h), standard, overlay: overlay ? 1 : undefined });
   return "/api/render_rgb?" + q({
     file, r, g, b,
     bbox: bbox.map((v) => String(v)),
@@ -105,6 +110,7 @@ export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax
     shared: shared ? 1 : undefined,
     scale: scale && scale !== "linear" ? scale : undefined,
     gamma: gamma != null && Number(gamma) !== 1 ? gamma : undefined,
+    overlay: overlay ? 1 : undefined,
   });
 }
 

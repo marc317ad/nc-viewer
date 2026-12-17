@@ -7,7 +7,7 @@
 import { el, clear, fmtNum, fmtCoord, debounce, inTextField } from "./util.js";
 import { createState, visiblePanes, paneSpace, bandByName, bandByMatchKey, mapRgbByMatchKey, stretchLockKey, serializeHash, parseHash, applyHashFlags, serializeWorkspace, parseWorkspace, MAX_PANES } from "./state.js";
 import { rowColAt } from "./viewport.js";
-import { getConfig, getColormaps, getCatalog, getBands, getValue, openPath, listWorkspaces, getWorkspace, saveWorkspace, deleteWorkspace } from "./api.js";
+import { getConfig, getColormaps, getCatalog, getBands, getValue, openPath, listWorkspaces, getWorkspace, saveWorkspace, deleteWorkspace, getStandards } from "./api.js";
 import { Pane, fileLabel } from "./pane.js";
 import { CatalogView } from "./catalog.js";
 import { MetaDrawer } from "./meta.js";
@@ -20,6 +20,7 @@ const state = createState();
 const entries = new Map();          // fileId -> FileEntry
 let panes = [];                     // Pane instances, index = id-1
 let colormaps = FALLBACK_CMAPS;
+let standards = [];                 // fixed display standards (/api/standards)
 let catalogView, metaDrawer;
 let pinned = null;                  // {x, y, space} or null
 let valueSeq = 0;
@@ -151,6 +152,9 @@ function setLock(on) {
 // -- Lock stretch ---------------------------------------------------------------------------
 // Panes in one lock group (same band, or same three channels, by match_key)
 // share one numeric stretch, plus log scale and the composite's shared/gamma.
+// A composite on a fixed display standard carries the standard (its numbers
+// are fixed, so nothing has to be resolved first); a group following a pane
+// on the per-scene stretch leaves its standard.
 // A composite carries either ONE range for all three channels (`shared` on,
 // or a range typed in the min/max boxes) or THREE ranges, one per channel
 // (`shared` off: each channel keeps its own p2..p98 of the source pane, so the
@@ -165,6 +169,7 @@ const lockPeers = (src) => {
 const cloneRanges = (rs) => ({ r: [...rs.r], g: [...rs.g], b: [...rs.b] });
 /** The numeric lock `src` imposes: {ranges} (per channel) or {vmin, vmax}; null until its auto range is known. */
 function lockOf(src) {
+  if (src.isRgb && src.standard) return { standard: src.standard.name };
   const s = src.p.stretch;
   if (s.mode === "manual") {
     if (s.ranges) return { ranges: cloneRanges(s.ranges) };
@@ -186,6 +191,8 @@ function pushLock(src) {
   for (const q of [src, ...lockPeers(src)]) copyStretch(src, q, lock);
 }
 function copyStretch(src, q, lock) {
+  if (lock.standard) { if (q.isRgb) q.setStandard(lock.standard); return; }
+  if (q.isRgb && q.p.rgb.standard) q.setStandard(null);
   if (q.isRgb && src.isRgb && (q.p.rgb.shared !== src.p.rgb.shared || q.p.rgb.gamma !== src.p.rgb.gamma)) q.setRgbOptions({ shared: src.p.rgb.shared, gamma: src.p.rgb.gamma });
   const t = q.p.stretch, scale = src.p.stretch.scale;
   if (lock.ranges && q.isRgb) {
@@ -199,7 +206,7 @@ function copyStretch(src, q, lock) {
 /** A pane got a new file or band: join its group's locked range if the group has one, else lock the group to this pane. */
 function joinLock(pane) {
   if (!state.lockStretch || !pane.hasFile) return;
-  const peer = lockPeers(pane).find((q) => q.p.stretch.mode === "manual");
+  const peer = lockPeers(pane).find((q) => q.p.stretch.mode === "manual" || (q.isRgb && q.standard));
   const lock = peer && lockOf(peer);
   if (lock) { pane._lockPending = false; copyStretch(peer, pane, lock); }
   else pushLock(pane);
@@ -311,7 +318,9 @@ function onPaneEvent(type, pane, payload) {
     case "stretch":
       pushLock(pane);
       if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
+      writeHash(); // the display standard is in the hash
       break;
+    case "overlay": writeHash(); break;
     case "rgbopts": onRgbOptions(pane); break;
     case "cmap": break;
     case "diff": pane.refreshDiffOptions(); break;
@@ -524,6 +533,8 @@ async function restoreWorkspace(ws, name) {
     const ok = entry || id ? await openFile(sp.id, entry, { band: sp.band, fileId: id, rgb }) : false;
     if (!ok) { missing.push(sp.name || sp.path || sp.fileId); if (pane.hasFile) pane.clearFile(); continue; }
     pane.setRgbOptions({ shared: sp.rgb.shared, gamma: sp.rgb.gamma });
+    pane.setStandard(sp.rgb.standard);
+    if (!!pane.p.rgb.overlay !== !!sp.rgb.overlay) pane.setOverlay(sp.rgb.overlay);
     if (sp.cmap) pane.setCmap(sp.cmap);
     if (sp.bit != null) { pane.p.bit = sp.bit; pane._updateControls(); }
     const rs = pane.isRgb ? sp.stretch.ranges : null;
@@ -587,7 +598,7 @@ async function boot() {
   $("help-close").onclick = () => $("help").classList.add("hidden");
   $("btn-help").onclick = () => $("help").classList.toggle("hidden");
 
-  const [cfgR, cmR] = await Promise.allSettled([getConfig(), getColormaps()]);
+  const [cfgR, cmR, stdR] = await Promise.allSettled([getConfig(), getColormaps(), getStandards()]);
   if (cfgR.status === "fulfilled") {
     const c = cfgR.value;
     $("app-version").textContent = c.version ? `v${c.version}` : "";
@@ -595,11 +606,14 @@ async function boot() {
   } else showError(`config: ${cfgR.reason.message}`, { banner: true });
   if (cmR.status === "fulfilled" && Array.isArray(cmR.value.names) && cmR.value.names.length) { colormaps = cmR.value.names; configurePalettes(cmR.value); }
   else showError(`colormaps: ${cmR.status === "rejected" ? cmR.reason.message : "empty list"}; using built-in names`);
+  if (stdR.status === "fulfilled" && Array.isArray(stdR.value.standards)) standards = stdR.value.standards;
+  else showError(`display standards: ${stdR.status === "rejected" ? stdR.reason.message : "bad reply"}; only the per-scene stretch is available`);
 
   // panes
   const paneOpts = {
     colormaps,
     emit: onPaneEvent,
+    standards: () => standards,
     resolveDiff: (paneId) => {
       const q = panes[paneId - 1];
       if (!q || !q.hasFile || !q.p.band || q.isRgb) return null;
@@ -661,14 +675,16 @@ async function restoreFromHash(initial, parsed = parseHash(location.hash)) {
   const need = Math.max(state.layout, ...ids);
   if (need !== state.layout) setLayout(need);
   for (const id of ids) {
-    const { fileId, band, rgb } = parsed.panes[id];
+    const { fileId, band, rgb, standard = null, overlay = false } = parsed.panes[id];
     const pane = panes[id - 1];
     if (pane.p.fileId === fileId) {
       if (rgb) { if (!pane.isRgb || pane.rgbNames.join() !== rgb.join()) pane.setRgb(rgb, true); }
       else if (band && (pane.p.band !== band || pane.isRgb)) pane.setBand(band, true);
-      continue;
+    } else if (!(await openFile(id, entries.get(fileId) || null, { band, fileId, rgb }))) continue;
+    if (rgb) {
+      pane.setStandard(standard);
+      if (!!pane.p.rgb.overlay !== !!overlay) pane.setOverlay(overlay);
     }
-    await openFile(id, entries.get(fileId) || null, { band, fileId, rgb });
   }
   fitAll();
   setFocus(1);

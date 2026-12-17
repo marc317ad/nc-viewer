@@ -7,13 +7,16 @@
 
 import { el, clear, fmtNum, numOrNull } from "./util.js";
 import { bboxFor, fitTo, zoomAt, panBy, screenToWorld, worldToScreen } from "./viewport.js";
-import { renderUrl, renderRgbUrl, loadImage } from "./api.js";
-import { groupBands, bandLabel, bandByName, initialBand, RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb } from "./state.js";
+import { renderUrl, renderRgbUrl, loadImage, getTide } from "./api.js";
+import { groupBands, bandLabel, bandByName, initialBand, RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb,
+  standardsFor, activeStandard, standardChannelText, standardSummary } from "./state.js";
 import { drawGradient, STATUS_CLASSES, countRgb, css, MASK_RGB } from "./colorbar.js";
 
 const MAX_PX = 4096;
 const RENDER_DEBOUNCE_MS = 60;
 const ZOOM_STEP = 1.25;
+const TIDE_DEBOUNCE_MS = 700;
+const TIDE_CELL_M = 5000; // re-ask the tide label when the view centre moves to another 5 km cell
 
 export function fileLabel(entry, fileInfo) {
   if (entry && entry.tile) {
@@ -26,7 +29,7 @@ export function fileLabel(entry, fileInfo) {
 export class Pane {
   constructor(p, opts) {
     this.p = p;
-    this.opts = opts;               // {colormaps, emit, resolveDiff, otherPanes}
+    this.opts = opts;               // {colormaps, emit, resolveDiff, otherPanes, standards}
     this.view = null;               // {cx, cy, mpp} currently displayed (shared object when synced)
     this.w = 0; this.h = 0;         // CSS size of the canvas
     this.img = null; this.imgBbox = null;
@@ -64,13 +67,18 @@ export class Pane {
     this.gammaSel = el("select.pane-gamma", { title: "gamma: > 1 brightens the dark end", onchange: () => this.setRgbOptions({ gamma: Number(this.gammaSel.value) }, true) });
     for (const g of [0.5, 0.7, 1, 1.5, 2, 3]) this.gammaSel.append(el("option", { value: String(g) }, `γ ${g.toFixed(1)}`));
     this.gammaSel.value = String(p.rgb.gamma);
+    // display mode: per-scene stretch or a fixed display standard (Lock stretch carries it)
+    this.stdSel = el("select.pane-std", { title: "display mode: per-scene stretch or a fixed display standard", onchange: () => this.setStandard(this.stdSel.value || null, true) });
+    this.overlayBtn = el("button.pane-overlay.toggle", { title: "outline the display mask: magenta = lagoon | ocean boundary, yellow = inlet blend zones", onclick: () => this.setOverlay(!p.rgb.overlay) }, "mask");
+    this.infoEl = el("span.pane-info");
 
     this.row1 = el("div.ph-row", null, this.numEl, this.fileBtn, this.bandSel, this.rgbBtn, this.cmapSel, this.closeBtn);
     this.row2 = el("div.ph-row.ph-stretch", null, this.vminIn, this.vmaxIn, this.autoBtn, this.logBtn, this.bitSel, this.diffLabel);
     this.row3 = el("div.ph-row.ph-rgb.hidden", null, this.presetSel,
       el("span.ch-label.r", null, "R"), this.chSel.r, el("span.ch-label.g", null, "G"), this.chSel.g, el("span.ch-label.b", null, "B"), this.chSel.b,
       this.sharedBtn, this.gammaSel);
-    this.header = el("div.pane-header", null, this.row1, this.row2, this.row3);
+    this.row4 = el("div.ph-row.ph-mode.hidden", null, this.stdSel, this.overlayBtn, this.infoEl);
+    this.header = el("div.pane-header", null, this.row1, this.row2, this.row3, this.row4);
 
     this.canvas = el("canvas.pane-canvas");
     this.ctx = this.canvas.getContext("2d");
@@ -136,12 +144,13 @@ export class Pane {
     p.band = b ? b.name : null;
     p.bit = null;
     p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: p.stretch.scale };
-    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma };
+    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay };
     const isFloat = (n) => { const x = bandByName(fileInfo, n); return x && (x.kind === "float" || x.kind === "latlon"); };
     if (rgb && rgb.length === 3 && rgb.every(isFloat)) { p.rgb.enabled = true; [p.rgb.r, p.rgb.g, p.rgb.b] = rgb; }
     if (!keepStale) this._dropImage(); this._lastUrl = null;
     this.autoRange = { vmin: null, vmax: null, diffVmax: null, ranges: null };
     this._fillBands(); this._fillChannels();
+    this._tide = null; this._tideKey = null;
     this.emptyEl.classList.add("hidden");
     this._updateHeader();
     this._updateControls();
@@ -155,7 +164,7 @@ export class Pane {
     p.entry = null; p.fileId = null; p.fileInfo = null; p.band = null; p.bit = null;
     p.diff = { enabled: false, paneId: null, fileId: null, band: null, vmax: null };
     p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: "linear" };
-    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma };
+    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay };
     this.view = null;
     this._dropImage(); this._lastUrl = null;
     clear(this.bandSel); this._fillChannels();
@@ -241,6 +250,83 @@ export class Pane {
     if (emit) this.opts.emit("rgbopts", this, partial);
   }
 
+  // -- display standard ------------------------------------------------------------
+  /** The fixed display standard this pane renders with, or null (per-scene stretch). */
+  get standard() { return activeStandard(this.p, this.opts.standards ? this.opts.standards() : []); }
+
+  /** Choose a display standard by name (null = per-scene stretch); emit when the user did it (Lock carries it). */
+  setStandard(name, emit = false) {
+    const p = this.p;
+    name = name || null;
+    if (p.rgb.standard === name) { this._updateControls(); return false; }
+    p.rgb.standard = name;
+    this._lastUrl = null;
+    this._updateControls(); this.refresh();
+    if (emit) this.opts.emit("stretch", this);
+    return true;
+  }
+
+  /** The standards list arrived or changed: refill the select and re-render a composite that uses one. */
+  refreshStandards() {
+    this._fillStandards();
+    if (this.isRgb && this.p.rgb.standard) { this._lastUrl = null; this.refresh(); }
+    this._updateControls();
+  }
+
+  setOverlay(on) {
+    this.p.rgb.overlay = !!on;
+    this._lastUrl = null;
+    this._updateControls(); this.refresh();
+    this.opts.emit("overlay", this);
+  }
+
+  /** Rebuild the display-mode select (the standards that fit this composite). */
+  _fillStandards() {
+    const p = this.p, list = this.opts.standards ? this.opts.standards() : [];
+    clear(this.stdSel);
+    this.stdSel.append(el("option", { value: "", title: standardSummary(null) }, "per-scene"));
+    const fits = new Set(standardsFor(p.fileInfo, this.rgbNames, list).map((s) => s.name));
+    for (const s of list) {
+      this.stdSel.append(el("option", { value: s.name, disabled: !fits.has(s.name), title: fits.has(s.name) ? standardSummary(s) : `${s.label || s.name}: for channels ${(s.channels || []).join(" / ")}` }, s.label || s.name));
+    }
+    const cur = this.standard;
+    this.stdSel.value = cur ? cur.name : "";
+  }
+
+  /** Ask the server for the tide label near the view centre (debounced; one request per 5 km cell). */
+  _requestTide() {
+    const p = this.p;
+    if (!this.isRgb || !p.fileInfo || !this.view || !p.fileInfo.grid || p.fileInfo.grid.kind !== "projected") return;
+    const key = `${p.fileId}:${Math.round(this.view.cx / TIDE_CELL_M)}:${Math.round(this.view.cy / TIDE_CELL_M)}`;
+    if (key === this._tideKey) return;
+    clearTimeout(this._tideTimer);
+    this._tideTimer = setTimeout(async () => {
+      const fileId = p.fileId, view = this.view;
+      if (!view || p.fileId !== fileId) return;
+      this._tideKey = key;
+      try {
+        const t = await getTide(fileId, view.cx, view.cy);
+        if (p.fileId === fileId) { this._tide = t; this._updateInfo(); }
+      } catch (e) {
+        if (p.fileId === fileId) { this._tide = { available: false, text: `tide: ${e.message}` }; this._updateInfo(); }
+      }
+    }, TIDE_DEBOUNCE_MS);
+  }
+
+  /** Info line under the composite controls: the tide label and what the display mode means. */
+  _updateInfo() {
+    const std = this.standard, t = this._tide;
+    const tide = t && t.text ? t.text : "";
+    const mode = std ? standardSummary(std) : "per-scene stretch";
+    this.infoEl.textContent = [tide, mode].filter(Boolean).join("  ·  ");
+    const tideTitle = t && t.station
+      ? `tide: NOAA CO-OPS ${t.station} ${t.station_name || ""}${t.distance_km != null ? ` (${Number(t.distance_km).toFixed(0)} km)` : ""}${t.time_utc ? ` at ${t.time_utc} UTC` : ""}${t.current_source ? `\nflood/ebb: ${t.current_source}` : ""}${t.reason ? `\n${t.reason}` : ""}\na label only: it never changes the display`
+      : `tide: ${t && t.reason ? t.reason : "a label only, it never changes the display"}`;
+    const notes = std && Array.isArray(std.notes) ? "\n" + std.notes.join("\n") : "";
+    const src = std && std.source ? `\nsource: ${std.source.sample || ""}${std.source.date ? ` (${std.source.date})` : ""}` : "";
+    this.infoEl.title = `${tideTitle}\n\n${standardSummary(std)}${src}${notes}`;
+  }
+
   _afterCompositeChange(silent) {
     const p = this.p;
     p.bit = null;
@@ -248,6 +334,7 @@ export class Pane {
     this.autoRange = { vmin: null, vmax: null, diffVmax: null, ranges: null };
     this._lastUrl = null;
     this._fillChannels(); this._updateControls(); this.refresh();
+    this._requestTide();
     if (!silent) this.opts.emit("band", this);
   }
 
@@ -263,6 +350,7 @@ export class Pane {
     }
     this.presetSel.append(el("option", { value: "custom" }, "custom"));
     this.presetSel.value = rgbPresetOf(info, this.rgbNames, p.band);
+    this._fillStandards();
     const floats = info.bands.filter((b) => b.kind === "float" || b.kind === "latlon");
     for (const ch of ["r", "g", "b"]) {
       for (const [g, bands] of groupBands(floats)) {
@@ -325,6 +413,7 @@ export class Pane {
     this.view = view;
     this.draw();
     this.refresh();
+    this._requestTide();
   }
 
   fitView() {
@@ -359,7 +448,9 @@ export class Pane {
     }
     if (this.isRgb) {
       const [r, g, b] = this.rgbNames;
-      const out = { op: "rgb", file: p.fileId, r, g, b, bbox, w, h, shared: p.rgb.shared, gamma: p.rgb.gamma, scale: p.stretch.scale };
+      const out = { op: "rgb", file: p.fileId, r, g, b, bbox, w, h, shared: p.rgb.shared, gamma: p.rgb.gamma, scale: p.stretch.scale, overlay: p.rgb.overlay };
+      const std = this.standard;
+      if (std) return { ...out, standard: std.name };
       const rs = p.stretch.ranges;
       if (p.stretch.mode === "manual") for (const ch of ["r", "g", "b"]) {
         out[ch + "min"] = rs ? rs[ch][0] : p.stretch.vmin; out[ch + "max"] = rs ? rs[ch][1] : p.stretch.vmax;
@@ -508,14 +599,20 @@ export class Pane {
     show(this.rgbBtn, this.hasFile && !diff);
     this.rgbBtn.classList.toggle("on", rgb);
     show(this.cmapSel, this.hasFile && (isFloat || diff) && !rgb);
-    show(this.vminIn, this.hasFile && ((isFloat && !diff) || rgb));
-    show(this.vmaxIn, this.hasFile && (isFloat || diff || rgb));
-    show(this.autoBtn, this.hasFile && (isFloat || diff || rgb));
-    show(this.logBtn, this.hasFile && ((isFloat && !diff) || rgb));
+    const fixed = rgb && !!this.standard; // a display standard owns the numbers
+    show(this.vminIn, this.hasFile && ((isFloat && !diff) || rgb) && !fixed);
+    show(this.vmaxIn, this.hasFile && (isFloat || diff || rgb) && !fixed);
+    show(this.autoBtn, this.hasFile && (isFloat || diff || rgb) && !fixed);
+    show(this.logBtn, this.hasFile && ((isFloat && !diff) || rgb) && !fixed);
     show(this.bitSel, this.hasFile && kind === "flags" && !diff && !rgb);
     show(this.diffLabel, this.hasFile);
     show(this.closeBtn, this.hasFile);
     show(this.row3, this.hasFile && rgb);
+    show(this.row4, this.hasFile && rgb);
+    show(this.sharedBtn, !fixed); show(this.gammaSel, !fixed);
+    this.overlayBtn.classList.toggle("on", !!p.rgb.overlay);
+    if (this.hasFile && rgb) { const cur = this.standard; this.stdSel.value = cur ? cur.name : ""; }
+    this._updateInfo();
     this.sharedBtn.classList.toggle("on", !!p.rgb.shared);
     this.gammaSel.value = String(p.rgb.gamma);
     this.diffSel.disabled = !!this._diffBaseDisabled || rgb;
@@ -587,6 +684,11 @@ export class Pane {
     if (!this.hasFile) { legend([]); return; }
     const r = this.effectiveRange();
     if (p.diff.enabled) { gradient(p.cmap, r ? "−" + fmtNum(r.vmax) : "−vmax", r ? "+" + fmtNum(r.vmax) : "+vmax"); return; }
+    if (this.isRgb && this.standard) {
+      const std = this.standard, txt = standardChannelText(std), keys = ["r", "g", "b"], cols = ["#ff6b6b", "#6fd08a", "#6ab0ff"];
+      legend(this.rgbNames.map((n, i) => ({ label: `${n} ${txt[i]}`, color: cols[i], title: `${keys[i].toUpperCase()}: ${n}\n${standardSummary(std)}` })));
+      return;
+    }
     if (this.isRgb) {
       const rg = this.autoRange.ranges, keys = ["r", "g", "b"], cols = ["#ff6b6b", "#6fd08a", "#6ab0ff"];
       legend(this.rgbNames.map((n, i) => {

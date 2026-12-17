@@ -8,6 +8,7 @@ venv/
 # Local settings and data
 viewer/roots.json
 viewer/workspaces/
+viewer/tide_cache/
 *.nc
 
 # Editor and tool state

@@ -5,6 +5,7 @@ import {
   createState, serializeHash, parseHash,
   RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb, mapRgbByMatchKey, spectralFamilies, stretchLockKey, createPane,
   serializeWorkspace, parseWorkspace, WORKSPACE_VERSION,
+  standardsFor, activeStandard, standardChannelText, standardSummary,
 } from "../static/state.js";
 
 const band = (name, wl, fam = "Rrs", kind = "float") => ({
@@ -68,7 +69,7 @@ test("hash round-trips single bands and rgb composites", () => {
   const p = parseHash(h);
   assert.equal(p.layout, 2);
   assert.deepEqual(p.panes[1], { fileId: "abc123", band: "Rrs_B03" });
-  assert.deepEqual(p.panes[2], { fileId: "def456", band: null, rgb: ["rrs_B4", "rrs_B3", "rrs_B2"] });
+  assert.deepEqual(p.panes[2], { fileId: "def456", band: null, rgb: ["rrs_B4", "rrs_B3", "rrs_B2"], standard: null, overlay: false });
   // an rgb pane that is switched off serialises its single band again
   s.panes[1].rgb.enabled = false;
   assert.deepEqual(parseHash(serializeHash(s)).panes[2], { fileId: "def456", band: "rrs_B3" });
@@ -158,4 +159,70 @@ test("parseWorkspace drops or defaults malformed parts", () => {
   assert.equal(p.bit, null);
   assert.deepEqual(w.viewports, { t: { cx: 1, cy: 2, mpp: 3 } });
   assert.deepEqual(w.paneViews, { 3: { cx: 4, cy: 5, mpp: 6 } });
+});
+
+// -- fixed display standards -------------------------------------------------------
+const stdA = {
+  name: "s2tc-a", kind: "two_domain", label: "Standard A", channels: ["Rrs@665", "Rrs@560", "Rrs@492"],
+  params: { lagoon: [[0, 0.015], [0, 0.022], [0, 0.013]], ocean: [[0, 0.016], [0, 0.027], [0, 0.022]] },
+  source: { date: "2026-12-17" }, mask: "m.geojson",
+};
+const stdB = {
+  name: "s2tc-b", kind: "curve", label: "Standard B", channels: ["Rrs@665", "Rrs@560", "Rrs@492"],
+  params: { floor: [0.0157, 0.0115, 0.00265], vmax: [0.0186, 0.0325, 0.0289] }, source: { date: "2026-12-17" },
+};
+const stdNir = { name: "nir", kind: "curve", channels: ["Rrs@865", "Rrs@665", "Rrs@560"], params: { floor: [1, 1, 1], vmax: [2, 2, 2] } };
+
+test("standardsFor matches a composite by its channels' match keys, in order", () => {
+  const all = [stdA, stdB, stdNir];
+  assert.deepEqual(standardsFor(dsf, ["Rrs_B04", "Rrs_B03", "Rrs_B02"], all).map((s) => s.name), ["s2tc-a", "s2tc-b"]);
+  assert.deepEqual(standardsFor(dsf, ["Rrs_B02", "Rrs_B03", "Rrs_B04"], all), []);          // channel order matters
+  assert.deepEqual(standardsFor(dsf, ["Rrs_B8A", "Rrs_B04", "Rrs_B03"], all).map((s) => s.name), ["nir"]);
+  assert.deepEqual(standardsFor(c2r, ["rhown_B4", "rhown_B3", "rhown_B2"], all), []);      // another quantity
+  assert.deepEqual(standardsFor(dsf, ["Rrs_B04", "nope", "Rrs_B02"], all), []);
+  assert.deepEqual(standardsFor(null, ["a", "b", "c"], all), []);
+});
+
+test("activeStandard falls back to the per-scene stretch when the composite does not fit", () => {
+  const p = createPane(1);
+  p.fileInfo = dsf;
+  p.rgb = { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1, standard: "s2tc-b", overlay: false };
+  assert.equal(activeStandard(p, [stdA, stdB]).name, "s2tc-b");
+  assert.equal(activeStandard(p, [stdA]), null);                  // unknown name
+  p.rgb.r = "Rrs_B8A";
+  assert.equal(activeStandard(p, [stdA, stdB]), null);            // channels no longer fit
+  p.rgb.r = "Rrs_B04"; p.rgb.enabled = false;
+  assert.equal(activeStandard(p, [stdA, stdB]), null);            // not a composite
+  p.rgb.enabled = true; p.rgb.standard = null;
+  assert.equal(activeStandard(p, [stdA, stdB]), null);            // per-scene
+});
+
+test("a fixed standard's numbers and its barrier-island caveat are shown", () => {
+  assert.deepEqual(standardChannelText(stdA), ["lagoon 0…0.015 · ocean 0…0.016", "lagoon 0…0.022 · ocean 0…0.027", "lagoon 0…0.013 · ocean 0…0.022"]);
+  assert.match(standardChannelText(stdB)[0], /^log k=0\.016 0…0\.019$/);
+  assert.match(standardSummary(stdA), /Standard A · sample 2026-12-17 · scale differs across the barrier island/);
+  assert.doesNotMatch(standardSummary(stdB), /barrier island/);
+  assert.match(standardSummary(null), /per-scene/);
+});
+
+test("the display mode round-trips through the hash and a workspace", () => {
+  const s = createState();
+  s.layout = 2;
+  Object.assign(s.panes[0], { fileId: "abc", fileInfo: dsf, band: "Rrs_B03",
+    rgb: { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1, standard: "s2tc-a", overlay: true } });
+  Object.assign(s.panes[1], { fileId: "def", fileInfo: dsf, band: "Rrs_B03",
+    rgb: { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1, standard: null, overlay: false } });
+  const p = parseHash(serializeHash(s));
+  assert.equal(p.panes[1].standard, "s2tc-a"); assert.equal(p.panes[1].overlay, true);
+  assert.equal(p.panes[2].standard, null); assert.equal(p.panes[2].overlay, false);
+  const ws = parseWorkspace(JSON.parse(JSON.stringify(serializeWorkspace(s))));
+  assert.equal(ws.panes[0].rgb.standard, "s2tc-a"); assert.equal(ws.panes[0].rgb.overlay, true);
+  assert.equal(ws.panes[1].rgb.standard, null);
+  // junk names are dropped, old workspaces without the fields default to per-scene
+  assert.equal(parseHash("#p1=abc:rgb(a,b,c)&m1=../x").panes[1].standard, null);
+  const old = parseWorkspace({ panes: [{ id: 1, fileId: "abc", rgb: { enabled: true, r: "a", g: "b", b: "c" } }] });
+  assert.equal(old.panes[0].rgb.standard, null); assert.equal(old.panes[0].rgb.overlay, false);
+  // a single-band pane never carries a mode in the hash
+  s.panes[0].rgb.enabled = false;
+  assert.ok(!/m1=|o1=/.test(serializeHash(s)));
 });

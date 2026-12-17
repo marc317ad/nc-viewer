@@ -20,6 +20,8 @@ VIEWER_DIR = Path(__file__).resolve().parent.parent
 DEFAULT_ROOTS_FILE = VIEWER_DIR / "roots.json"
 #: Saved workspaces (one JSON per name); gitignored like roots.json.
 DEFAULT_WORKSPACES_DIR = VIEWER_DIR / "workspaces"
+#: Cached NOAA tide/current predictions for the tide label; gitignored.
+DEFAULT_TIDE_CACHE_DIR = VIEWER_DIR / "tide_cache"
 
 
 @dataclass
@@ -54,6 +56,9 @@ class ViewerConfig:
     max_depth: int = 4
     open_browser: bool = True
     workspaces_dir: str = str(DEFAULT_WORKSPACES_DIR)
+    tide_cache_dir: str = str(DEFAULT_TIDE_CACHE_DIR)
+    #: fetch missing tide predictions from the NOAA CO-OPS API (else cache only)
+    tide_online: bool = True
 
     def to_dict(self) -> dict:
         d = asdict(self)
@@ -81,6 +86,8 @@ def load_config(
     max_depth: Optional[int] = None,
     open_browser: Optional[bool] = None,
     workspaces_dir: Optional[str] = None,
+    tide_cache_dir: Optional[str] = None,
+    tide_online: Optional[bool] = None,
 ) -> ViewerConfig:
     """Build the effective configuration (see module docstring for precedence)."""
     cfg = ViewerConfig()
@@ -90,7 +97,7 @@ def load_config(
         file_roots = _roots_from_json(data)
         if file_roots:
             cfg.roots = file_roots
-        for key in ("host", "port", "cache_mb", "max_depth", "open_browser", "workspaces_dir"):
+        for key in ("host", "port", "cache_mb", "max_depth", "open_browser", "workspaces_dir", "tide_cache_dir", "tide_online"):
             if key in data:
                 setattr(cfg, key, data[key])
     for r in extra_roots:
@@ -107,5 +114,10 @@ def load_config(
         cfg.open_browser = bool(open_browser)
     if workspaces_dir is not None:
         cfg.workspaces_dir = str(workspaces_dir)
+    if tide_cache_dir is not None:
+        cfg.tide_cache_dir = str(tide_cache_dir)
+    if tide_online is not None:
+        cfg.tide_online = bool(tide_online)
     cfg.workspaces_dir = str(Path(cfg.workspaces_dir).expanduser())
+    cfg.tide_cache_dir = str(Path(cfg.tide_cache_dir).expanduser())
     return cfg

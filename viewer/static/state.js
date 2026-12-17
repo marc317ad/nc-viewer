@@ -17,8 +17,58 @@ export function createPane(id) {
     diff: { enabled: false, paneId: null, fileId: null, band: null, vmax: null },
     // false-colour composite: three float bands of this file on R, G, B.
     // `shared` = one stretch range for all channels; `gamma` > 1 brightens.
-    rgb: { enabled: false, r: null, g: null, b: null, shared: false, gamma: 1 },
+    // `standard` = name of a fixed display standard (/api/standards) or null
+    // for the per-scene stretch; `overlay` outlines the display mask.
+    rgb: { enabled: false, r: null, g: null, b: null, shared: false, gamma: 1, standard: null, overlay: false },
   };
+}
+
+// -- fixed display standards -----------------------------------------------------
+// A standard (viewer/standards/*.standard.json, served by /api/standards) is a
+// frozen set of numbers for one composite (its channels are match_keys). It
+// replaces the per-scene stretch, so the same water looks the same in every
+// scene. Kinds: two_domain (lagoon / ocean ranges from a fixed mask, blended
+// across the inlets) and curve (one log curve per channel, no mask).
+
+const STD_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** The standards of `list` that fit the composite `names` of `fileInfo` (channel match_keys equal). */
+export function standardsFor(fileInfo, names, list) {
+  if (!fileInfo || !names || names.length !== 3 || !Array.isArray(list)) return [];
+  const keys = names.map((n) => (bandByName(fileInfo, n) || {}).match_key);
+  if (!keys.every(Boolean)) return [];
+  return list.filter((s) => Array.isArray(s.channels) && s.channels.length === 3 && s.channels.every((k, i) => k === keys[i]));
+}
+
+/** The standard a pane state renders with: its chosen one when it fits the composite, else null (per-scene). */
+export function activeStandard(p, list) {
+  const r = p && p.rgb;
+  if (!r || !r.enabled || !r.standard || !r.r || !r.g || !r.b) return null;
+  return standardsFor(p.fileInfo, [r.r, r.g, r.b], list).find((s) => s.name === r.standard) || null;
+}
+
+const fmtStd = (v) => (Math.abs(v) >= 0.1 || v === 0 ? String(+v.toPrecision(3)) : v.toPrecision(2));
+
+/** One legend line per channel [r, g, b]: the standard's numbers. */
+export function standardChannelText(std) {
+  const p = (std && std.params) || {};
+  if (std && std.kind === "two_domain" && p.lagoon && p.ocean) {
+    return [0, 1, 2].map((i) => `lagoon ${fmtStd(p.lagoon[i][0])}…${fmtStd(p.lagoon[i][1])} · ocean ${fmtStd(p.ocean[i][0])}…${fmtStd(p.ocean[i][1])}`);
+  }
+  if (std && std.kind === "curve" && p.floor && p.vmax) {
+    return [0, 1, 2].map((i) => `log k=${fmtStd(p.floor[i])} 0…${fmtStd(p.vmax[i])}`);
+  }
+  return ["", "", ""];
+}
+
+/** Short description of a standard for titles and the info line: label, source sample date, notes. */
+export function standardSummary(std) {
+  if (!std) return "per-scene stretch (p2..p98 of this file)";
+  const src = std.source || {};
+  const parts = [std.label || std.name];
+  if (src.date) parts.push(`sample ${src.date}`);
+  if (std.kind === "two_domain") parts.push("scale differs across the barrier island");
+  return parts.join(" · ");
 }
 
 // -- RGB composites ------------------------------------------------------------
@@ -187,6 +237,8 @@ export function serializeHash(state) {
     if (!p.fileId) continue;
     const rgb = p.rgb && p.rgb.enabled && p.rgb.r && p.rgb.g && p.rgb.b ? `rgb(${p.rgb.r},${p.rgb.g},${p.rgb.b})` : null;
     q.set(`p${p.id}`, rgb ? `${p.fileId}:${rgb}` : p.band ? `${p.fileId}:${p.band}` : p.fileId);
+    if (rgb && p.rgb.standard) q.set(`m${p.id}`, p.rgb.standard);
+    if (rgb && p.rgb.overlay) q.set(`o${p.id}`, "1");
   }
   q.set("sync", state.sync ? "1" : "0");
   q.set("link", state.linkBands ? "1" : "0");
@@ -219,7 +271,11 @@ export function parseHash(hash) {
     if (m) {
       const parts = m[1].split(",").map((s) => s.trim());
       band = null;
-      if (parts.length === 3 && parts.every(Boolean)) { out.panes[i] = { fileId, band, rgb: parts }; continue; }
+      if (parts.length === 3 && parts.every(Boolean)) {
+        const std = q.get(`m${i}`);
+        out.panes[i] = { fileId, band, rgb: parts, standard: std && STD_NAME_RE.test(std) ? std : null, overlay: q.get(`o${i}`) === "1" };
+        continue;
+      }
     }
     out.panes[i] = { fileId, band };
   }
@@ -268,7 +324,10 @@ export function serializeWorkspace(state) {
     band: p.band,
     cmap: p.cmap,
     bit: p.bit,
-    rgb: { enabled: !!p.rgb.enabled, r: p.rgb.r, g: p.rgb.g, b: p.rgb.b, shared: !!p.rgb.shared, gamma: p.rgb.gamma },
+    rgb: {
+      enabled: !!p.rgb.enabled, r: p.rgb.r, g: p.rgb.g, b: p.rgb.b, shared: !!p.rgb.shared, gamma: p.rgb.gamma,
+      standard: p.rgb.standard || null, overlay: !!p.rgb.overlay,
+    },
     stretch: { vmin: p.stretch.vmin, vmax: p.stretch.vmax, ranges: cloneRangesOrNull(p.stretch.ranges), scale: p.stretch.scale },
     diff: p.diff.enabled ? { paneId: p.diff.paneId, vmax: p.diff.vmax } : null,
   }));
@@ -310,6 +369,8 @@ export function parseWorkspace(obj) {
       rgb: {
         enabled: bool(rgb.enabled, false), r: str(rgb.r), g: str(rgb.g), b: str(rgb.b),
         shared: bool(rgb.shared, false), gamma: finite(rgb.gamma) && rgb.gamma > 0 ? rgb.gamma : 1,
+        standard: typeof rgb.standard === "string" && STD_NAME_RE.test(rgb.standard) ? rgb.standard : null,
+        overlay: bool(rgb.overlay, false),
       },
       stretch: { vmin, vmax, ranges: cloneRangesOrNull(st.ranges), scale: st.scale === "log" ? "log" : "linear" },
       diff,

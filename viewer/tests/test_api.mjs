@@ -23,3 +23,17 @@ test("describeFailure: without a detail the status line is the message", () => {
   assert.equal(e.status, 404);
   assert.equal(e.name, "ApiError");
 });
+
+test("renderRgbUrl: a display standard replaces every stretch parameter", async () => {
+  const { renderRgbUrl } = await import("../static/api.js");
+  const base = { file: "f", r: "R", g: "G", b: "B", bbox: [0, 0, 10, 10], w: 100.4, h: 50, rmin: 0, rmax: 1, shared: true, scale: "log", gamma: 2 };
+  const std = new URL(renderRgbUrl({ ...base, standard: "s2tc-a", overlay: true }), "http://x").searchParams;
+  assert.equal(std.get("standard"), "s2tc-a");
+  assert.equal(std.get("overlay"), "1");
+  for (const k of ["rmin", "rmax", "shared", "scale", "gamma"]) assert.equal(std.get(k), null, k);
+  const auto = new URL(renderRgbUrl({ ...base, overlay: false }), "http://x").searchParams;
+  assert.equal(auto.get("standard"), null);
+  assert.equal(auto.get("overlay"), null);
+  assert.equal(auto.get("gamma"), "2");
+  assert.equal(new URL(renderRgbUrl({ ...base, overlay: true }), "http://x").searchParams.get("overlay"), "1");
+});

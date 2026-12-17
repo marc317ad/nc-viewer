@@ -28,6 +28,10 @@ def build_parser() -> argparse.ArgumentParser:
                    help="stop a viewer of another version already running on the port, without asking")
     p.add_argument("--workspaces-dir", default=None, metavar="DIR",
                    help="where saved workspaces are kept (default viewer/workspaces)")
+    p.add_argument("--tide-cache-dir", default=None, metavar="DIR",
+                   help="cached NOAA tide predictions for the tide label (default viewer/tide_cache)")
+    p.add_argument("--offline-tide", action="store_true",
+                   help="never fetch tide predictions; use the cache only (fill it with python -m viewer.server.tide --prefetch)")
     p.add_argument("--scan-only", action="store_true", help="scan the roots, print a summary and exit")
     p.add_argument("--log-level", default="info", choices=["debug", "info", "warning", "error"])
     return p
@@ -45,6 +49,8 @@ def main(argv=None) -> int:
         max_depth=args.max_depth,
         open_browser=False if args.no_browser else None,
         workspaces_dir=args.workspaces_dir,
+        tide_cache_dir=args.tide_cache_dir,
+        tide_online=False if args.offline_tide else None,
     )
 
     if not config.roots:

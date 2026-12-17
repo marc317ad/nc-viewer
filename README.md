@@ -228,6 +228,61 @@ the other panes follow channel by channel (`Rrs_B04/B03/B02` ->
 cannot be a diff partner; picking a diff or a single band leaves composite
 mode.
 
+**Fixed display standards (true colour).** A composite also has a fourth
+header row: a **display mode** select, a **mask** toggle and an info line.
+*per-scene* is the stretch described above (each file its own p2-p98).
+A *display standard* replaces it with numbers frozen from a sample of the
+whole Sentinel-2 archive, so the same water looks the same in every scene;
+the min/max boxes, `auto`, `log`, `shared` and gamma are hidden while one is
+active, and the legend shows the standard's numbers. Standards live in
+`viewer/standards/*.standard.json` (served by `/api/standards`); each
+records its numbers, the sample it came from and that sample's date, shown
+in the select's tooltip and the info line. A standard applies only to the
+composite it was made for (its three channels by nominal wavelength, e.g.
+`Rrs@665/560/492`); for any other composite it is greyed out and the pane
+stays per-scene. Minimum 0 everywhere: negative reflectance is black, a
+visible warning, never hidden.
+
+- **Standard A (two domains)** uses a fixed geographic mask
+  (`viewer/standards/s2_truecolour_mask.geojson`: the ocean, everything
+  else is the lagoon, and blend zones a few hundred metres long across the
+  throats of Ponce, Port Canaveral, Sebastian, Fort Pierce and St Lucie
+  inlets). Lagoon and ocean pixels each get their own per-channel range; in
+  a blend zone `shown = w × lagoon + (1 − w) × ocean`, with `w` going from
+  0 on the ocean side to 1 on the lagoon side, so there is no seam. **The
+  scale differs across the barrier island**: the same colour does not mean
+  the same reflectance on both sides.
+- **Standard B (one curve)** is one absolute scale, no mask. Each channel is
+  divided by its archive p99 (`vmax`), then the same log curve is applied
+  to every channel, `ln(1 + v/k) / ln(1 + vmax/k)` with `k = s × vmax`. One
+  shape for all three channels keeps hues. `s` puts the archive's median
+  water at mid-scale. Every pixel is on the same scale.
+
+The shipped numbers come from every QC-passing scene of the 2017-2026 S2
+archive: 2,146 scenes, max = p99 of good-water pixels, stable to a few
+percent under a bootstrap. The method and record are in the
+imagery_downloader repository, under
+`docs/analysis/2026-12-17-s2-standard-truecolour/`.
+
+**mask** outlines the mask on any composite (magenta: lagoon | ocean
+boundary; yellow: blend zones). The server rasterizes the vector mask to
+each file's grid on first use and caches it per grid. **Lock stretch**
+carries the display mode: every pane in the group switches to the same
+standard, and back to per-scene. The mode and the mask toggle are kept in
+the URL hash (`m<N>=<standard>`, `o<N>=1`) and in workspaces.
+
+**Tide label.** The info line shows the predicted tide at the acquisition
+time for the NOAA CO-OPS station nearest the view centre (stations in
+`viewer/standards/tide_stations.json`, within 60 km): stage in m above
+MLLW, rising or falling, and flood / ebb / slack. At Fort Pierce flood/ebb
+comes from the predicted current (FPI0901); at Ponce, Sebastian and St
+Lucie it is estimated from the tide curve with the Fort Pierce lags
+(marked *est.*); Port Canaveral is stage only (a lock: no tidal flow to the
+lagoon). It is a label only and never changes the display. Predictions are
+fetched once per station and month and cached in `viewer/tide_cache/`
+(`--tide-cache-dir`); `--offline-tide` uses the cache only, and
+`python -m viewer.server.tide --prefetch 2017-01 2026-12` fills it.
+
 **Keyboard.** `1`-`4` layout, `s` sync, `l` link bands, `k` lock stretch,
 `r` RGB composite, `c` catalog, `m` metadata, `w` workspaces, `F` fit all,
 `?` help; in a
@@ -236,16 +291,16 @@ the cursor, double-click zoom 2x, `+`/`-` zoom, `0` fit, arrows pan.
 
 **URL hash.** The hash holds the layout, each pane's file and band (or
 `file:rgb(r,g,b)` for a composite) and the toggles, so a reload or a shared
-link restores the panes. Shared and gamma are pane-local and not kept in
-the hash.
+link restores the panes. A composite's display standard and mask toggle
+are kept too; shared and gamma are pane-local and not kept in the hash.
 
 **Workspaces.** **Workspace** in the topbar (or `w`) saves the current
 state under a name and lists the saved ones: click a name to reopen it.
 A workspace keeps the layout, the Sync / Link / Lock toggles, the focused
 pane, the views (pan and zoom), and for every visible pane its file (by id
 and by path, so a file opened by path outside the roots comes back too),
-band or RGB composite, min/max (locked and per-channel ranges included),
-log, gamma, shared, colormap, flag bit and difference pairing. Workspaces
+band or RGB composite, display standard and mask toggle, min/max (locked
+and per-channel ranges included), log, gamma, shared, colormap, flag bit and difference pairing. Workspaces
 are JSON files on the computer running the viewer, one per name, in
 `viewer/workspaces/` (ignored by git; `--workspaces-dir` or
 `workspaces_dir` in the settings file moves them). Saving under an
@@ -262,7 +317,7 @@ python -m pytest -q
 node --test viewer/tests/test_viewport.mjs viewer/tests/test_state.mjs viewer/tests/test_api.mjs
 ```
 
-The Python suite (66 tests) writes small synthetic products to a temporary
+The Python suite (74 tests) writes small synthetic products to a temporary
 directory and needs no data. Two tests skip unless their extras are
 present: set `VIEWER_REAL_NC=<path to a product>` to run the real-file
 check, and install `matplotlib` to run the colormap regeneration check
