@@ -24,6 +24,8 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--cache-mb", type=int, default=None, help="band cache budget in MB (default 2048)")
     p.add_argument("--max-depth", type=int, default=None, help="directory depth to scan below each root (default 4)")
     p.add_argument("--no-browser", action="store_true", help="do not open the browser on start")
+    p.add_argument("--replace", action="store_true",
+                   help="stop a viewer of another version already running on the port, without asking")
     p.add_argument("--workspaces-dir", default=None, metavar="DIR",
                    help="where saved workspaces are kept (default viewer/workspaces)")
     p.add_argument("--scan-only", action="store_true", help="scan the roots, print a summary and exit")
@@ -63,6 +65,14 @@ def main(argv=None) -> int:
 
     import uvicorn
     from .server.app import create_app
+
+    from .launch import resolve_port_conflict
+
+    # an earlier viewer on the port: open it when it is this version, else offer to replace it
+    rc = resolve_port_conflict(config.host, config.port, replace=args.replace,
+                               open_url=webbrowser.open if config.open_browser else (lambda _url: None))
+    if rc is not None:
+        return rc
 
     app = create_app(config)
     url = f"http://{config.host}:{config.port}/"

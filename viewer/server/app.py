@@ -18,6 +18,7 @@ from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .. import __version__
+from ..launch import code_fingerprint
 from . import colormaps as cmaps
 from . import render as render_mod
 from . import stats as stats_mod
@@ -140,6 +141,7 @@ def create_app(config: ViewerConfig) -> FastAPI:
             "port": config.port,
             "cache_mb": config.cache_mb,
             "version": __version__,
+            "build": code_fingerprint(),
             "cache": cache.stats(),
         }
 

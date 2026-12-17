@@ -80,8 +80,18 @@ variable. Extra arguments pass through: `run_viewer.bat --root D:\other
 | `--max-depth N` | directory depth scanned below each root (default 4) |
 | `--no-browser` | do not open a browser tab |
 | `--workspaces-dir DIR` | where saved workspaces are kept (default `viewer/workspaces`) |
+| `--replace` | stop a viewer of another version already running on the port, without asking |
 | `--scan-only` | print the catalog summary and exit |
 | `--log-level L` | `debug`, `info` (default), `warning` or `error` |
+
+**Starting while a viewer is already running.** A running server keeps the
+code it started with. If the port is taken when the viewer starts, it
+checks what is there: the same version is simply opened in the browser; a
+viewer of another version (an older one after an update) is offered to be
+stopped and replaced, in the console window (`--replace` does it without
+asking; on Windows the old viewer's console window closes with it); any
+other program on the port is reported, and the viewer exits. The version
+is a fingerprint of the viewer's code, reported as `build` by `/api/config`.
 
 ### Settings file
 
@@ -252,7 +262,7 @@ python -m pytest -q
 node --test viewer/tests/test_viewport.mjs viewer/tests/test_state.mjs viewer/tests/test_api.mjs
 ```
 
-The Python suite (60 tests) writes small synthetic products to a temporary
+The Python suite (66 tests) writes small synthetic products to a temporary
 directory and needs no data. Two tests skip unless their extras are
 present: set `VIEWER_REAL_NC=<path to a product>` to run the real-file
 check, and install `matplotlib` to run the colormap regeneration check
