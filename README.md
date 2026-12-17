@@ -16,7 +16,8 @@ grouping come from, but any NetCDF file with 2-D variables opens.
 - Band switching linked across products by nominal wavelength (`Rrs_B05`
   in one pane, `rrs_B5` in the other).
 - Auto or manual stretch, log scale, several colormaps, and a lock that
-  applies one stretch to every pane showing the same band.
+  applies one numeric stretch to every pane showing the same band or
+  composite, so scenes are compared on one absolute scale.
 - `pixel_status`, `l2_flags`, `c2rcc_flags` and any `flag_masks` variable
   decoded: bit-count view, single-bit masks, the set flags under the cursor.
 - `A - B` differences with a symmetric diverging palette.
@@ -162,8 +163,14 @@ zoom, raw C2RCC next to DSFOPT included; a file in another CRS or in pixel
 space gets its own view and an "unsynced" badge), **Link bands** (switching
 a band in one pane switches the others to
 the band with the same nominal wavelength, e.g. `Rrs_B05` <-> `rrs_B5`),
-**Lock stretch** (manual min/max applies to every pane showing the same
-band), **Fit**, **Refresh**, **Metadata** drawer, **?** shortcuts.
+**Lock stretch** (every pane showing the same band, or the same three
+composite channels by nominal wavelength, uses one numeric min/max, plus
+the log scale and the composite's gamma and shared setting; turning it on
+takes the focused pane's current range, `auto` in a locked pane takes that
+pane's p2..p98 for the whole group, and a pane that opens a file or
+switches into the group adopts the group's range. Without it, `auto` and
+`shared` are per pane: each file gets its own p2..p98, so the same value
+can show differently in two panes), **Fit**, **Refresh**, **Metadata** drawer, **?** shortcuts.
 
 **Status bar.** Cursor X/Y in the file's projected units, row/col, lon/lat,
 and for each pane the value under the cursor with its `pixel_status`

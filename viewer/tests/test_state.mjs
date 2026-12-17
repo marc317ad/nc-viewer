@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
   createState, serializeHash, parseHash,
-  RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb, mapRgbByMatchKey, spectralFamilies,
+  RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb, mapRgbByMatchKey, spectralFamilies, stretchLockKey, createPane,
 } from "../static/state.js";
 
 const band = (name, wl, fam = "Rrs", kind = "float") => ({
@@ -79,4 +79,23 @@ test("parseHash tolerates malformed rgb fields", () => {
   assert.deepEqual(parseHash("#p1=abc:rgb(a,,c)").panes[1], { fileId: "abc", band: null });
   assert.equal(parseHash("#p1=bad%20id:rgb(a,b,c)").panes[1], undefined);
   assert.deepEqual(parseHash("#p1=abc:plain").panes[1], { fileId: "abc", band: "plain" });
+});
+
+test("stretchLockKey groups panes by nominal wavelength across products", () => {
+  const pane = (fileInfo, extra = {}) => Object.assign(createPane(1), { fileInfo, band: null }, extra);
+  // single band: its match_key, so Rrs_B03 (DSF) and rrs_B3 (C2RCC) lock together
+  assert.equal(stretchLockKey(pane(dsf, { band: "Rrs_B03" })), "Rrs@560");
+  assert.equal(stretchLockKey(pane(c2r, { band: "rrs_B3" })), "Rrs@560");
+  // composite: the three channels' keys, in R/G/B order
+  const rgb = (fi, names) => pane(fi, { band: names[0], rgb: { enabled: true, r: names[0], g: names[1], b: names[2], shared: false, gamma: 1 } });
+  const kd = stretchLockKey(rgb(dsf, ["Rrs_B04", "Rrs_B03", "Rrs_B02"]));
+  assert.equal(kd, "rgb:Rrs@665,Rrs@560,Rrs@492");
+  assert.equal(stretchLockKey(rgb(c2r, ["rrs_B4", "rrs_B3", "rrs_B2"])), kd);
+  assert.notEqual(stretchLockKey(rgb(dsf, ["Rrs_B02", "Rrs_B03", "Rrs_B04"])), kd);
+  // a composite is not in the group of its red channel shown alone
+  assert.notEqual(kd, stretchLockKey(pane(dsf, { band: "Rrs_B04" })));
+  // no group: empty pane, diff mode, unknown band
+  assert.equal(stretchLockKey(createPane(1)), null);
+  assert.equal(stretchLockKey(pane(dsf, { band: "Rrs_B03", diff: { enabled: true, paneId: 2 } })), null);
+  assert.equal(stretchLockKey(pane(dsf, { band: "nope" })), null);
 });

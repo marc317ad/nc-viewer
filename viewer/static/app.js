@@ -5,7 +5,7 @@
 // URL-hash persistence, keyboard shortcuts, error reporting).
 
 import { el, clear, fmtNum, fmtCoord, debounce, inTextField } from "./util.js";
-import { createState, visiblePanes, paneSpace, bandByName, bandByMatchKey, mapRgbByMatchKey, serializeHash, parseHash, applyHashFlags, MAX_PANES } from "./state.js";
+import { createState, visiblePanes, paneSpace, bandByName, bandByMatchKey, mapRgbByMatchKey, stretchLockKey, serializeHash, parseHash, applyHashFlags, MAX_PANES } from "./state.js";
 import { rowColAt } from "./viewport.js";
 import { getConfig, getColormaps, getCatalog, getBands, getValue, openPath } from "./api.js";
 import { Pane, fileLabel } from "./pane.js";
@@ -138,7 +138,46 @@ function setSync(on) {
   writeHash();
 }
 function setLink(on) { state.linkBands = !!on; $("btn-link").classList.toggle("on", state.linkBands); writeHash(); }
-function setLock(on) { state.lockStretch = !!on; $("btn-lock").classList.toggle("on", state.lockStretch); writeHash(); }
+function setLock(on) {
+  const was = state.lockStretch;
+  state.lockStretch = !!on;
+  $("btn-lock").classList.toggle("on", state.lockStretch);
+  // turning it on locks every pane to the focused pane's current range
+  if (state.lockStretch && !was) { const f = panes[state.focusedPane - 1]; if (f) pushLock(f); }
+  writeHash();
+}
+
+// -- Lock stretch ---------------------------------------------------------------------------
+// Panes in one lock group (same band, or same three channels, by match_key)
+// share one stretch: the same numeric min/max on every pane, plus log scale and
+// the composite's shared/gamma. `auto` in a locked pane means "this pane's
+// p2..p98, applied to the whole group", so the range is resolved to numbers
+// before it is copied (each pane's own auto would differ per file).
+const lockPeers = (src) => {
+  const key = stretchLockKey(src.p);
+  return key ? panes.filter((q) => q !== src && q.hasFile && stretchLockKey(q.p) === key) : [];
+};
+/** Copy `src`'s resolved stretch to itself and its group; waits for its render when its auto range is not known yet. */
+function pushLock(src) {
+  if (!state.lockStretch || !src.hasFile || !stretchLockKey(src.p)) return;
+  const s = src.p.stretch;
+  const r = s.mode === "manual" ? src.effectiveRange() : src.renderCurrent ? src.effectiveRange() : null;
+  if (!r) { src._lockPending = true; return; }
+  src._lockPending = false;
+  for (const q of [src, ...lockPeers(src)]) copyStretch(src, q, r);
+}
+function copyStretch(src, q, r) {
+  if (q.isRgb && src.isRgb && (q.p.rgb.shared !== src.p.rgb.shared || q.p.rgb.gamma !== src.p.rgb.gamma)) q.setRgbOptions({ shared: src.p.rgb.shared, gamma: src.p.rgb.gamma });
+  const t = q.p.stretch;
+  if (t.mode !== "manual" || t.vmin !== r.vmin || t.vmax !== r.vmax || t.scale !== src.p.stretch.scale) q.setStretch({ vmin: r.vmin, vmax: r.vmax, scale: src.p.stretch.scale });
+}
+/** A pane got a new file or band: join its group's locked range if the group has one, else lock the group to this pane. */
+function joinLock(pane) {
+  if (!state.lockStretch || !pane.hasFile) return;
+  const peer = lockPeers(pane).find((q) => q.p.stretch.mode === "manual");
+  if (peer) { pane._lockPending = false; copyStretch(peer, pane, peer.effectiveRange()); }
+  else pushLock(pane);
+}
 function toggleDrawer(id, force) {
   const d = $(id);
   const collapsed = force == null ? !d.classList.contains("collapsed") : !force;
@@ -171,6 +210,7 @@ async function openFile(paneId, entry, { band = null, matchKey = null, fileId = 
   const wanted = band || (matchKey && bandByMatchKey(info, matchKey) ? bandByMatchKey(info, matchKey).name : null);
   pane.setFile(entry || entries.get(id) || null, info, wanted, rgb);
   ensureView(pane); // adopt the space's shared view when another pane shows it, else fit
+  joinLock(pane);
   for (const q of panes) q.refreshDiffOptions();
   for (const q of panes) if (q.p.diff.enabled && q.p.diff.paneId === paneId) { q._updateHeader(); q.refresh(); }
   if (paneId === state.focusedPane) updateMeta();
@@ -227,6 +267,7 @@ function onPaneEvent(type, pane, payload) {
           }
         }
       }
+      joinLock(pane); // after Link bands, so the followers (back on auto) take this pane's range
       for (const q of panes) q.refreshDiffOptions(); // a composite pane cannot be a diff partner
       for (const q of panes) if (q.p.diff.enabled && q.p.diff.paneId === pane.id) { q._updateHeader(); q.refresh(); }
       updateMeta(); // the focused pane may have followed via Link bands
@@ -234,21 +275,11 @@ function onPaneEvent(type, pane, payload) {
       writeHash();
       break;
     }
-    case "stretch": {
-      if (state.lockStretch && !pane.p.diff.enabled) {
-        // same band (or same three channels) by match_key
-        const keyOf = (q) => q.isRgb
-          ? "rgb:" + q.rgbNames.map((n) => (bandByName(q.p.fileInfo, n) || {}).match_key).join(",")
-          : (q.band && q.band.match_key);
-        const key = keyOf(pane);
-        for (const q of panes) {
-          if (q === pane || !q.hasFile || q.p.diff.enabled) continue;
-          if (key && keyOf(q) === key) q.setStretch({ ...pane.p.stretch });
-        }
-      }
+    case "stretch":
+      pushLock(pane);
       if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
       break;
-    }
+    case "rgbopts": pushLock(pane); break;
     case "cmap": break;
     case "diff": pane.refreshDiffOptions(); break;
     case "close":
@@ -260,6 +291,7 @@ function onPaneEvent(type, pane, payload) {
       const h = payload || {};
       const ms = h.renderMs != null ? `render ${h.renderMs.toFixed(0)} ms` : "rendered";
       status.msg(`pane ${pane.id}: ${ms}`);
+      if (pane._lockPending) pushLock(pane);
       if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
       break;
     }

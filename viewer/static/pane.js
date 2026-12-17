@@ -60,8 +60,8 @@ export class Pane {
     this.presetSel = el("select.pane-preset", { title: "composite preset (nominal wavelengths R/G/B)", onchange: () => this._onPreset(this.presetSel.value) });
     this.chSel = {};
     for (const ch of ["r", "g", "b"]) this.chSel[ch] = el("select.pane-ch", { title: `${{ r: "red", g: "green", b: "blue" }[ch]} channel`, onchange: () => this._onChannel() });
-    this.sharedBtn = el("button.pane-shared.toggle", { title: "one stretch range for all three channels (keeps the bands' relative brightness)", onclick: () => this.setRgbOptions({ shared: !p.rgb.shared }) }, "shared");
-    this.gammaSel = el("select.pane-gamma", { title: "gamma: > 1 brightens the dark end", onchange: () => this.setRgbOptions({ gamma: Number(this.gammaSel.value) }) });
+    this.sharedBtn = el("button.pane-shared.toggle", { title: "one stretch range for all three channels (keeps the bands' relative brightness)", onclick: () => this.setRgbOptions({ shared: !p.rgb.shared }, true) }, "shared");
+    this.gammaSel = el("select.pane-gamma", { title: "gamma: > 1 brightens the dark end", onchange: () => this.setRgbOptions({ gamma: Number(this.gammaSel.value) }, true) });
     for (const g of [0.5, 0.7, 1, 1.5, 2, 3]) this.gammaSel.append(el("option", { value: String(g) }, `γ ${g.toFixed(1)}`));
     this.gammaSel.value = String(p.rgb.gamma);
 
@@ -228,11 +228,12 @@ export class Pane {
     return true;
   }
 
-  /** Composite options {shared, gamma}; pane-local, not propagated. */
-  setRgbOptions(partial) {
+  /** Composite options {shared, gamma}; emit when the user did it (Lock stretch carries them). */
+  setRgbOptions(partial, emit = false) {
     Object.assign(this.p.rgb, partial);
     this._lastUrl = null;
     this._updateControls(); this.refresh();
+    if (emit) this.opts.emit("rgbopts", this);
   }
 
   _afterCompositeChange(silent) {
@@ -367,6 +368,13 @@ export class Pane {
       out.bit = p.bit;
     }
     return out;
+  }
+
+  /** True when the last finished render used the current parameters, so `autoRange` is this stretch's. */
+  get renderCurrent() {
+    const params = this._renderParams();
+    if (!params || !this.img) return false;
+    return this._lastUrl === (params.op === "rgb" ? renderRgbUrl(params) : renderUrl(params));
   }
 
   async _render() {

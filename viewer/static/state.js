@@ -94,6 +94,20 @@ export function mapRgbByMatchKey(srcInfo, names, dstInfo) {
   return out.every(Boolean) ? out : null;
 }
 
+/** Lock-stretch group of a pane state: panes with the same key share one
+ *  stretch. Single band -> its match_key; composite -> "rgb:" + the three
+ *  channels' match_keys; null when empty, in diff mode or unresolvable. */
+export function stretchLockKey(p) {
+  if (!p || !p.fileInfo || (p.diff && p.diff.enabled)) return null;
+  const r = p.rgb;
+  if (r && r.enabled && r.r && r.g && r.b) {
+    const keys = [r.r, r.g, r.b].map((n) => (bandByName(p.fileInfo, n) || {}).match_key);
+    return keys.every(Boolean) ? "rgb:" + keys.join(",") : null;
+  }
+  const b = bandByName(p.fileInfo, p.band);
+  return b && b.match_key ? b.match_key : null;
+}
+
 export function createState() {
   return {
     panes: Array.from({ length: MAX_PANES }, (_, i) => createPane(i + 1)),
