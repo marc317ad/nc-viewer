@@ -29,6 +29,19 @@ log = logging.getLogger("viewer")
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
 
+# The page and its ES modules are revalidated on every load (a 304 when the
+# ETag still matches). Without it a browser caches the modules heuristically
+# for a tenth of their age since last modification (days, for files untouched
+# for weeks), so a plain reload keeps running the old code after an update.
+_REVALIDATE = {"Cache-Control": "no-cache"}
+
+
+class _RevalidatingStatic(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        response.headers.update(_REVALIDATE)
+        return response
+
 
 def _parse_bbox(text: str):
     try:
@@ -334,10 +347,10 @@ def create_app(config: ViewerConfig) -> FastAPI:
     # -- frontend ------------------------------------------------------------
     @app.get("/", include_in_schema=False)
     def index():
-        return FileResponse(STATIC_DIR / "index.html")
+        return FileResponse(STATIC_DIR / "index.html", headers=_REVALIDATE)
 
     if STATIC_DIR.is_dir():
-        app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
+        app.mount("/static", _RevalidatingStatic(directory=str(STATIC_DIR)), name="static")
 
     @app.exception_handler(Exception)
     async def _unhandled(request, exc):  # pragma: no cover - safety net

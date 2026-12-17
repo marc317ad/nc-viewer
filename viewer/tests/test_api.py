@@ -60,6 +60,15 @@ def test_config_and_index(client):
     assert "gray" in names["names"] and "status" in names["flags"]
 
 
+def test_page_and_modules_are_revalidated(client):
+    # an updated viewer must reach the browser on a plain reload
+    for url in ("/", "/static/app.js", "/static/pane.js"):
+        r = client.get(url)
+        assert r.status_code == 200 and r.headers["cache-control"] == "no-cache", url
+    etag = client.get("/static/app.js").headers["etag"]
+    assert client.get("/static/app.js", headers={"If-None-Match": etag}).status_code == 304
+
+
 def test_catalog_contents(catalog):
     roles = sorted(f["role"] for f in catalog["files"])
     assert roles == ["C2RCC", "C2RCCCANON", "C2RCCOPT", "DSFOPT", "L2W", "OTHER"]

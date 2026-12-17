@@ -172,8 +172,9 @@ switches into the group adopts the group's range. A composite locks either
 one range for all three channels (`shared` on, or a range typed in the
 min/max boxes: true spectral ratios) or three ranges, one per channel
 (`shared` off: the source pane's per-channel p2..p98, so its colour balance
-is kept on every pane); toggling `shared` in a locked pane re-derives the
-group's range from that pane. Without it, `auto` and
+is kept on every pane). The `shared` button always tells which: typing a
+range switches it on, and toggling it returns the pane to auto (in a locked
+pane, the group follows). Without it, `auto` and
 `shared` are per pane: each file gets its own p2..p98, so the same value
 can show differently in two panes), **Fit**, **Refresh**, **Metadata** drawer, **?** shortcuts.
 

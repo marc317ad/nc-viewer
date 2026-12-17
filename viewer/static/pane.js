@@ -230,9 +230,12 @@ export class Pane {
     return true;
   }
 
-  /** Composite options {shared, gamma}; emit when the user did it (Lock stretch carries them). */
+  /** Composite options {shared, gamma}; emit when the user did it (Lock stretch carries them).
+   *  The user toggling `shared` returns the stretch to auto, so the button always
+   *  shows: on = one range for all three channels, off = one per channel. */
   setRgbOptions(partial, emit = false) {
     Object.assign(this.p.rgb, partial);
+    if (emit && "shared" in partial && this.p.stretch.mode === "manual") Object.assign(this.p.stretch, { mode: "auto", vmin: null, vmax: null, ranges: null });
     this._lastUrl = null;
     this._updateControls(); this.refresh();
     if (emit) this.opts.emit("rgbopts", this, partial);
@@ -558,6 +561,8 @@ export class Pane {
     if (vmin != null && vmax == null) vmax = this.autoRange.vmax;
     if (vmax != null && vmin == null) vmin = this.autoRange.vmin;
     if (vmin != null && vmax != null && vmax <= vmin) { this.vminIn.classList.add("bad"); setTimeout(() => this.vminIn.classList.remove("bad"), 800); this._updatePlaceholders(); return; }
+    // a typed range is one range for all three channels: say so on the shared button
+    if (this.isRgb && vmin != null && !this.p.rgb.shared) this.setRgbOptions({ shared: true });
     this.setStretch({ vmin, vmax }, true);
   }
 

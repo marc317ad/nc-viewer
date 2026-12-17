@@ -203,12 +203,12 @@ function joinLock(pane) {
   if (lock) { pane._lockPending = false; copyStretch(peer, pane, lock); }
   else pushLock(pane);
 }
-/** Composite options changed. Under Lock, toggling `shared` re-derives the group's range from this pane's auto:
- *  on = one range (the union of its channels' p2..p98), off = its three per-channel p2..p98. */
-function onRgbOptions(pane, partial) {
-  if (!state.lockStretch) return;
-  if (partial && "shared" in partial) pane.setStretch({ vmin: null, vmax: null }); // back to auto; pushed once rendered
+/** Composite options changed (toggling `shared` already put the pane back on auto). Under Lock the
+ *  group follows this pane once it has rendered: shared on = one range (the union of its channels'
+ *  p2..p98), off = its three per-channel p2..p98; a gamma change is copied as is. */
+function onRgbOptions(pane) {
   pushLock(pane);
+  if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
 }
 function toggleDrawer(id, force) {
   const d = $(id);
@@ -311,7 +311,7 @@ function onPaneEvent(type, pane, payload) {
       pushLock(pane);
       if (pane.id === state.focusedPane) metaDrawer.setRange(pane.effectiveRange());
       break;
-    case "rgbopts": onRgbOptions(pane, payload); break;
+    case "rgbopts": onRgbOptions(pane); break;
     case "cmap": break;
     case "diff": pane.refreshDiffOptions(); break;
     case "close":
