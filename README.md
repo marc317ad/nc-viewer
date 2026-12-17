@@ -269,6 +269,22 @@ percent under a bootstrap. The method and record are in the
 imagery_downloader repository, under
 `docs/analysis/2026-12-17-s2-standard-truecolour/`.
 
+**Exposure** (`exp`, next to the display mode, shown while a standard is
+on) scales the standard's range in half stops from -3 to +1, the same for R,
+G and B and before anything is clipped: `exp -1` shows twice the range. A
+bright, windy scene that saturates at `exp 0` keeps its detail at -1 or
+-2, and its hues keep the standard's balance. Scenes at the same exposure
+are directly comparable; the info line and the legend (which shows the
+scaled range) say which exposure is on. Lock stretch carries it, and it is
+kept in the URL hash (`e<N>=-1`) and in workspaces.
+
+**flagged** (composites) paints the pixels the product flagged inside its
+processing area as grey hatching: surf and whitewater, glint, haze, and
+also land, which these products flag the same way (there is no separate
+land class). Pixels outside the area, outside the sensor swath (ACOLITE's
+`outofscene` bit) and missing data stay dark. Off by default; kept in the
+hash (`f<N>=1`) and in workspaces.
+
 **mask** outlines the mask on any composite (magenta: lagoon | ocean
 boundary; yellow: blend zones). The server rasterizes the vector mask to
 each file's grid on first use and caches it per grid. **Lock stretch**

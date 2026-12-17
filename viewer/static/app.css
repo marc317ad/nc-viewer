@@ -79,7 +79,9 @@ option, optgroup { background: var(--bg-2); color: var(--fg); }
 /* display-mode row: per-scene / fixed standard, mask overlay, tide + mode info */
 .ph-mode { gap: 4px; }
 .pane-std { flex: 0 1 190px; min-width: 70px; }
-.pane-overlay { flex: 0 0 auto; padding: 1px 5px; }
+.pane-exp { flex: 0 0 auto; width: 66px; }
+.pane-exp.on { border-color: var(--accent); color: var(--accent); }
+.pane-overlay, .pane-flagged { flex: 0 0 auto; padding: 1px 5px; }
 .pane-info { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--fg-dim); font-size: 11px; }
 /* brightness / contrast (any mode): toggle in row 1, sliders in row 5 */
 .pane-adj { flex: 0 0 auto; padding: 1px 5px; font-family: var(--mono); font-size: 11px; white-space: nowrap; }

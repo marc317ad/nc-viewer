@@ -10,7 +10,8 @@ import { bboxFor, fitTo, zoomAt, panBy, screenToWorld, worldToScreen } from "./v
 import { renderUrl, renderRgbUrl, loadImage, getTide } from "./api.js";
 import { groupBands, bandLabel, bandByName, initialBand, RGB_PRESETS, resolveRgbPreset, rgbPresetOf, defaultRgb,
   standardsFor, activeStandard, standardChannelText, standardSummary,
-  normAdjust, adjustIsIdentity, adjustFilter, adjustText, ADJUST_MIN, ADJUST_MAX } from "./state.js";
+  normAdjust, adjustIsIdentity, adjustFilter, adjustText, ADJUST_MIN, ADJUST_MAX,
+  EXPOSURE_STEPS, normExposure, exposureText } from "./state.js";
 import { drawGradient, STATUS_CLASSES, countRgb, css, MASK_RGB } from "./colorbar.js";
 
 const MAX_PX = 4096;
@@ -70,6 +71,10 @@ export class Pane {
     this.gammaSel.value = String(p.rgb.gamma);
     // display mode: per-scene stretch or a fixed display standard (Lock stretch carries it)
     this.stdSel = el("select.pane-std", { title: "display mode: per-scene stretch or a fixed display standard", onchange: () => this.setStandard(this.stdSel.value || null, true) });
+    // exposure of a standard (stops): scales its range for R, G and B together, before clipping
+    this.expSel = el("select.pane-exp", { title: "exposure of the standard: -1 shows twice its range (a bright, windy scene fits without clipping); the same for R, G and B, so hues keep their balance", onchange: () => this.setExposure(this.expSel.value, true) });
+    for (const e of EXPOSURE_STEPS) this.expSel.append(el("option", { value: String(e) }, e === 0 ? "exp 0" : `exp ${e > 0 ? "+" : ""}${e}`));
+    this.flaggedBtn = el("button.pane-flagged.toggle", { title: "show pixels the product flagged inside its processing area (surf, glint, haze...) as grey hatching, apart from land and no-data", onclick: () => this.setFlagged(!this.p.rgb.flagged) }, "flagged");
     this.overlayBtn = el("button.pane-overlay.toggle", { title: "outline the display mask: magenta = lagoon | ocean boundary, yellow = inlet blend zones", onclick: () => this.setOverlay(!p.rgb.overlay) }, "mask");
     this.infoEl = el("span.pane-info");
     // brightness / contrast (any mode): a toggle in row 1 opens row 5 with two sliders.
@@ -92,7 +97,7 @@ export class Pane {
     this.row3 = el("div.ph-row.ph-rgb.hidden", null, this.presetSel,
       el("span.ch-label.r", null, "R"), this.chSel.r, el("span.ch-label.g", null, "G"), this.chSel.g, el("span.ch-label.b", null, "B"), this.chSel.b,
       this.sharedBtn, this.gammaSel);
-    this.row4 = el("div.ph-row.ph-mode.hidden", null, this.stdSel, this.overlayBtn, this.infoEl);
+    this.row4 = el("div.ph-row.ph-mode.hidden", null, this.stdSel, this.expSel, this.overlayBtn, this.flaggedBtn, this.infoEl);
     this.row5 = el("div.ph-row.ph-adjust.hidden", null,
       el("span.pane-adj-label", null, "brightness"), this.brightIn, this.brightVal,
       el("span.pane-adj-label", null, "contrast"), this.contrastIn, this.contrastVal, this.adjReset);
@@ -163,7 +168,7 @@ export class Pane {
     p.band = b ? b.name : null;
     p.bit = null;
     p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: p.stretch.scale };
-    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay };
+    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay, exposure: p.rgb.exposure, flagged: p.rgb.flagged };
     const isFloat = (n) => { const x = bandByName(fileInfo, n); return x && (x.kind === "float" || x.kind === "latlon"); };
     if (rgb && rgb.length === 3 && rgb.every(isFloat)) { p.rgb.enabled = true; [p.rgb.r, p.rgb.g, p.rgb.b] = rgb; }
     if (!keepStale) this._dropImage(); this._lastUrl = null;
@@ -183,7 +188,7 @@ export class Pane {
     p.entry = null; p.fileId = null; p.fileInfo = null; p.band = null; p.bit = null;
     p.diff = { enabled: false, paneId: null, fileId: null, band: null, vmax: null };
     p.stretch = { mode: "auto", vmin: null, vmax: null, ranges: null, scale: "linear" };
-    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay };
+    p.rgb = { enabled: false, r: null, g: null, b: null, shared: p.rgb.shared, gamma: p.rgb.gamma, standard: p.rgb.standard, overlay: p.rgb.overlay, exposure: p.rgb.exposure, flagged: p.rgb.flagged };
     this.view = null;
     this._dropImage(); this._lastUrl = null;
     clear(this.bandSel); this._fillChannels();
@@ -285,6 +290,17 @@ export class Pane {
     return true;
   }
 
+  /** Exposure of the standard in stops (0 = as shipped); emit when the user did it (Lock carries it). */
+  setExposure(e, emit = false) {
+    const n = normExposure(e);
+    if (normExposure(this.p.rgb.exposure) === n) { this._updateControls(); return false; }
+    this.p.rgb.exposure = n;
+    this._lastUrl = null;
+    this._updateControls(); this._updateColorbar(); this.refresh();
+    if (emit) this.opts.emit("stretch", this);
+    return true;
+  }
+
   /** The standards list arrived or changed: refill the select and re-render a composite that uses one. */
   refreshStandards() {
     this._fillStandards();
@@ -315,6 +331,14 @@ export class Pane {
     // the colour bar gets the same filter so the legend matches the picture
     this.cbGrad.style.filter = adjustFilter(a);
     this._updateInfo();
+  }
+
+  /** Show flagged pixels inside the processing area as grey hatching (composites). */
+  setFlagged(on) {
+    this.p.rgb.flagged = !!on;
+    this._lastUrl = null;
+    this._updateControls(); this.refresh();
+    this.opts.emit("overlay", this);
   }
 
   setOverlay(on) {
@@ -361,7 +385,7 @@ export class Pane {
   _updateInfo() {
     const std = this.standard, t = this._tide;
     const tide = t && t.text ? t.text : "";
-    const mode = std ? standardSummary(std) : "per-scene stretch";
+    const mode = std ? [standardSummary(std), exposureText(this.p.rgb.exposure)].filter(Boolean).join(" · ") : "per-scene stretch";
     const adj = adjustText(this.p.adjust);
     this.infoEl.textContent = [tide, mode, adj && `adjusted: ${adj}`].filter(Boolean).join("  ·  ");
     const tideTitle = t && t.station
@@ -493,9 +517,9 @@ export class Pane {
     }
     if (this.isRgb) {
       const [r, g, b] = this.rgbNames;
-      const out = { op: "rgb", file: p.fileId, r, g, b, bbox, w, h, shared: p.rgb.shared, gamma: p.rgb.gamma, scale: p.stretch.scale, overlay: p.rgb.overlay };
+      const out = { op: "rgb", file: p.fileId, r, g, b, bbox, w, h, shared: p.rgb.shared, gamma: p.rgb.gamma, scale: p.stretch.scale, overlay: p.rgb.overlay, flagged: p.rgb.flagged };
       const std = this.standard;
-      if (std) return { ...out, standard: std.name };
+      if (std) return { ...out, standard: std.name, exposure: normExposure(p.rgb.exposure) };
       const rs = p.stretch.ranges;
       if (p.stretch.mode === "manual") for (const ch of ["r", "g", "b"]) {
         out[ch + "min"] = rs ? rs[ch][0] : p.stretch.vmin; out[ch + "max"] = rs ? rs[ch][1] : p.stretch.vmax;
@@ -659,7 +683,11 @@ export class Pane {
     show(this.row3, this.hasFile && rgb);
     show(this.row4, this.hasFile && rgb);
     show(this.sharedBtn, !fixed); show(this.gammaSel, !fixed);
+    show(this.expSel, fixed);
+    this.expSel.value = String(normExposure(p.rgb.exposure));
+    this.expSel.classList.toggle("on", fixed && !!normExposure(p.rgb.exposure));
     this.overlayBtn.classList.toggle("on", !!p.rgb.overlay);
+    this.flaggedBtn.classList.toggle("on", !!p.rgb.flagged);
     if (this.hasFile && rgb) { const cur = this.standard; this.stdSel.value = cur ? cur.name : ""; }
     this._updateInfo();
     this.sharedBtn.classList.toggle("on", !!p.rgb.shared);
@@ -734,7 +762,7 @@ export class Pane {
     const r = this.effectiveRange();
     if (p.diff.enabled) { gradient(p.cmap, r ? "−" + fmtNum(r.vmax) : "−vmax", r ? "+" + fmtNum(r.vmax) : "+vmax"); return; }
     if (this.isRgb && this.standard) {
-      const std = this.standard, txt = standardChannelText(std), keys = ["r", "g", "b"], cols = ["#ff6b6b", "#6fd08a", "#6ab0ff"];
+      const std = this.standard, txt = standardChannelText(std, this.p.rgb.exposure), keys = ["r", "g", "b"], cols = ["#ff6b6b", "#6fd08a", "#6ab0ff"];
       legend(this.rgbNames.map((n, i) => ({ label: `${n} ${txt[i]}`, color: cols[i], title: `${keys[i].toUpperCase()}: ${n}\n${standardSummary(std)}` })));
       return;
     }

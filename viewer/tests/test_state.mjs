@@ -7,6 +7,7 @@ import {
   serializeWorkspace, parseWorkspace, WORKSPACE_VERSION,
   standardsFor, activeStandard, standardChannelText, standardSummary,
   normAdjust, adjustIsIdentity, adjustFilter, adjustText, ADJUST_MIN, ADJUST_MAX,
+  normExposure, exposureText,
 } from "../static/state.js";
 
 const band = (name, wl, fam = "Rrs", kind = "float") => ({
@@ -70,7 +71,7 @@ test("hash round-trips single bands and rgb composites", () => {
   const p = parseHash(h);
   assert.equal(p.layout, 2);
   assert.deepEqual(p.panes[1], { fileId: "abc123", band: "Rrs_B03" });
-  assert.deepEqual(p.panes[2], { fileId: "def456", band: null, rgb: ["rrs_B4", "rrs_B3", "rrs_B2"], standard: null, overlay: false });
+  assert.deepEqual(p.panes[2], { fileId: "def456", band: null, rgb: ["rrs_B4", "rrs_B3", "rrs_B2"], standard: null, overlay: false, exposure: 0 });
   // an rgb pane that is switched off serialises its single band again
   s.panes[1].rgb.enabled = false;
   assert.deepEqual(parseHash(serializeHash(s)).panes[2], { fileId: "def456", band: "rrs_B3" });
@@ -260,4 +261,28 @@ test("a linear standard lists its range per channel", () => {
     params: { range: [[0, 0.0128], [0, 0.0204], [0, 0.0161]] }, source: { date: "2026-12-17" } };
   assert.deepEqual(standardChannelText(lin), ["0…0.013", "0…0.020", "0…0.016"]);
   assert.equal(standardSummary(lin), "Standard L · sample 2026-12-17");
+});
+
+test("exposure: steps, label, scaled legend, hash and workspace; flagged toggle", () => {
+  assert.equal(normExposure("-1.2"), -1);
+  assert.equal(normExposure(-9), -3);
+  assert.equal(normExposure("x"), 0);
+  assert.equal(exposureText(0), "");
+  assert.equal(exposureText(-1), "exposure -1 (range ×2)");
+  assert.equal(exposureText(0.5), "exposure +0.5 (range ×0.707)");
+  const lin = { kind: "linear", params: { range: [[0, 0.01], [0, 0.02], [0, 0.04]] } };
+  assert.deepEqual(standardChannelText(lin, -1), ["0…0.020", "0…0.040", "0…0.080"]);
+  const s = createState();
+  Object.assign(s.panes[0], { fileId: "abc123", band: "Rrs_B03",
+    rgb: { enabled: true, r: "Rrs_B04", g: "Rrs_B03", b: "Rrs_B02", shared: false, gamma: 1, standard: "s2tc-l", overlay: false, exposure: -1.5, flagged: true } });
+  const h = serializeHash(s);
+  assert.ok(/e1=-1.5/.test(h) && /f1=1/.test(h));
+  const p = parseHash(h).panes[1];
+  assert.equal(p.exposure, -1.5);
+  assert.equal(p.flagged, true);
+  const ws = parseWorkspace(JSON.parse(JSON.stringify(serializeWorkspace(s))));
+  assert.equal(ws.panes[0].rgb.exposure, -1.5);
+  assert.equal(ws.panes[0].rgb.flagged, true);
+  s.panes[0].rgb.standard = null; // exposure belongs to a standard: not in the hash without one
+  assert.ok(!/e1=/.test(serializeHash(s)));
 });

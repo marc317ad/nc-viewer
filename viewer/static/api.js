@@ -99,9 +99,9 @@ export function renderUrl({ file, band, bbox, w, h, op, file2, band2, vmin, vmax
  * file). Per-channel bounds (rmin..bmax) are omitted when null (server uses
  * p2..p98); `shared` sends 1; `gamma` is omitted when 1.
  */
-export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma, standard, overlay }) {
-  // a fixed display standard replaces every range, shared, scale and gamma
-  if (standard) return "/api/render_rgb?" + q({ file, r, g, b, bbox: bbox.map((v) => String(v)), w: Math.round(w), h: Math.round(h), standard, overlay: overlay ? 1 : undefined });
+export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma, standard, exposure, overlay, flagged }) {
+  // a fixed display standard replaces every range, shared, scale and gamma; exposure (stops) scales it
+  if (standard) return "/api/render_rgb?" + q({ file, r, g, b, bbox: bbox.map((v) => String(v)), w: Math.round(w), h: Math.round(h), standard, exposure: exposure ? exposure : undefined, overlay: overlay ? 1 : undefined, flagged: flagged ? 1 : undefined });
   return "/api/render_rgb?" + q({
     file, r, g, b,
     bbox: bbox.map((v) => String(v)),
@@ -111,6 +111,7 @@ export function renderRgbUrl({ file, r, g, b, bbox, w, h, rmin, rmax, gmin, gmax
     scale: scale && scale !== "linear" ? scale : undefined,
     gamma: gamma != null && Number(gamma) !== 1 ? gamma : undefined,
     overlay: overlay ? 1 : undefined,
+    flagged: flagged ? 1 : undefined,
   });
 }
 

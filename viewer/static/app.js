@@ -172,7 +172,7 @@ const lockPeers = (src) => {
 const cloneRanges = (rs) => ({ r: [...rs.r], g: [...rs.g], b: [...rs.b] });
 /** The numeric lock `src` imposes: {ranges} (per channel) or {vmin, vmax}; null until its auto range is known. */
 function lockOf(src) {
-  if (src.isRgb && src.standard) return { standard: src.standard.name };
+  if (src.isRgb && src.standard) return { standard: src.standard.name, exposure: src.p.rgb.exposure || 0 };
   const s = src.p.stretch;
   if (s.mode === "manual") {
     if (s.ranges) return { ranges: cloneRanges(s.ranges) };
@@ -194,7 +194,7 @@ function pushLock(src) {
   for (const q of [src, ...lockPeers(src)]) copyStretch(src, q, lock);
 }
 function copyStretch(src, q, lock) {
-  if (lock.standard) { if (q.isRgb) q.setStandard(lock.standard); return; }
+  if (lock.standard) { if (q.isRgb) { q.setStandard(lock.standard); q.setExposure(lock.exposure); } return; }
   if (q.isRgb && q.p.rgb.standard) q.setStandard(null);
   if (q.isRgb && src.isRgb && (q.p.rgb.shared !== src.p.rgb.shared || q.p.rgb.gamma !== src.p.rgb.gamma)) q.setRgbOptions({ shared: src.p.rgb.shared, gamma: src.p.rgb.gamma });
   const t = q.p.stretch, scale = src.p.stretch.scale;
@@ -543,7 +543,9 @@ async function restoreWorkspace(ws, name) {
     if (!ok) { missing.push(sp.name || sp.path || sp.fileId); if (pane.hasFile) pane.clearFile(); continue; }
     pane.setRgbOptions({ shared: sp.rgb.shared, gamma: sp.rgb.gamma });
     pane.setStandard(sp.rgb.standard);
+    pane.setExposure(sp.rgb.exposure);
     if (!!pane.p.rgb.overlay !== !!sp.rgb.overlay) pane.setOverlay(sp.rgb.overlay);
+    if (!!pane.p.rgb.flagged !== !!sp.rgb.flagged) pane.setFlagged(sp.rgb.flagged);
     if (sp.cmap) pane.setCmap(sp.cmap);
     if (sp.bit != null) { pane.p.bit = sp.bit; pane._updateControls(); }
     const rs = pane.isRgb ? sp.stretch.ranges : null;
@@ -685,7 +687,7 @@ async function restoreFromHash(initial, parsed = parseHash(location.hash)) {
   const need = Math.max(state.layout, ...ids);
   if (need !== state.layout) setLayout(need);
   for (const id of ids) {
-    const { fileId, band, rgb, standard = null, overlay = false, adjust = null } = parsed.panes[id];
+    const { fileId, band, rgb, standard = null, overlay = false, adjust = null, exposure = 0, flagged = false } = parsed.panes[id];
     const pane = panes[id - 1];
     if (pane.p.fileId === fileId) {
       if (rgb) { if (!pane.isRgb || pane.rgbNames.join() !== rgb.join()) pane.setRgb(rgb, true); }
@@ -693,7 +695,9 @@ async function restoreFromHash(initial, parsed = parseHash(location.hash)) {
     } else if (!(await openFile(id, entries.get(fileId) || null, { band, fileId, rgb }))) continue;
     if (rgb) {
       pane.setStandard(standard);
+      pane.setExposure(exposure);
       if (!!pane.p.rgb.overlay !== !!overlay) pane.setOverlay(overlay);
+      if (!!pane.p.rgb.flagged !== !!flagged) pane.setFlagged(flagged);
     }
     pane.setAdjust(adjust);
   }

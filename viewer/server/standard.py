@@ -331,14 +331,26 @@ def solve_log_curve(lagoon_anchor: float, ocean_anchor: float,
     return k, vmax
 
 
-def apply_standard(std: Standard, sampled: Sequence[np.ndarray], w: Optional[np.ndarray]) -> np.ndarray:
+#: exposure limits (stops): -3 = an 8x wider range, +1 = half the range
+EXPOSURE_MIN = -3.0
+EXPOSURE_MAX = 1.0
+
+
+def apply_standard(std: Standard, sampled: Sequence[np.ndarray], w: Optional[np.ndarray],
+                   exposure: float = 0.0) -> np.ndarray:
     """Three sampled channels (R, G, B; NaN = no data) -> float 0..1 (h, w, 3).
     ``w`` (lagoon weight, sampled to the same output grid) is required for
-    two_domain and ignored otherwise."""
+    two_domain and ignored otherwise. ``exposure`` (stops) multiplies every
+    channel by ``2**exposure`` before the mapping, the same factor for R, G
+    and B: -1 shows twice the standard's range, so a bright (windy) scene
+    fits without clipping and its hues keep the standard's balance."""
+    if not EXPOSURE_MIN <= float(exposure) <= EXPOSURE_MAX:
+        raise ValueError(f"exposure must be within {EXPOSURE_MIN}..{EXPOSURE_MAX} stops, got {exposure}")
+    gain = 2.0 ** float(exposure)
     out = []
     p = std.params
     for ch, v in enumerate(sampled):
-        v = np.asarray(v, dtype=np.float64)
+        v = np.asarray(v, dtype=np.float64) * gain
         if std.kind == "two_domain":
             if w is None:
                 raise ValueError("two_domain needs the mask weight")
@@ -370,6 +382,28 @@ def to_rgba(shown01: np.ndarray) -> np.ndarray:
         rgba[..., :3] = np.rint(np.nan_to_num(shown01, nan=0.0) * 255.0).clip(0, 255).astype(np.uint8)
     rgba[..., 3] = np.where(valid, 255, 0).astype(np.uint8)
     rgba[~valid, :3] = 0
+    return rgba
+
+
+#: hatched grey for flagged pixels: base and stripe colours, stripe period / width (output px)
+FLAGGED_BASE = (128, 128, 128)
+FLAGGED_STRIPE = (200, 200, 200)
+FLAGGED_PERIOD, FLAGGED_WIDTH = 6, 2
+
+
+def draw_flagged(rgba: np.ndarray, flagged_sampled: np.ndarray) -> np.ndarray:
+    """Paint flagged pixels (``flagged_sampled`` > 0.5) that have no
+    value (alpha 0) as opaque diagonal grey hatching, in place, so they read
+    differently from land and no-data, which stay transparent."""
+    f = np.nan_to_num(np.asarray(flagged_sampled, dtype=np.float64), nan=0.0) > 0.5
+    f &= rgba[..., 3] == 0
+    if not f.any():
+        return rgba
+    yy, xx = np.indices(f.shape)
+    stripe = ((xx + yy) % FLAGGED_PERIOD) < FLAGGED_WIDTH
+    for ch in range(3):
+        rgba[..., ch] = np.where(f, np.where(stripe, FLAGGED_STRIPE[ch], FLAGGED_BASE[ch]), rgba[..., ch])
+    rgba[..., 3] = np.where(f, 255, rgba[..., 3])
     return rgba
 
 

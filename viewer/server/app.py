@@ -308,14 +308,24 @@ def create_app(config: ViewerConfig) -> FastAPI:
         scale: str = Query("linear", pattern="^(linear|log)$"),
         gamma: float = 1.0,
         standard: Optional[str] = None,
+        exposure: float = Query(0.0, ge=std_mod.EXPOSURE_MIN, le=std_mod.EXPOSURE_MAX),
         overlay: int = 0,
+        flagged: int = 0,
     ):
         """False-colour composite of three float bands of one file (R, G, B).
 
         ``standard=<name>`` renders with a fixed display standard instead
         (``/api/standards``): its numbers replace every range, ``shared``,
         ``scale`` and ``gamma``; the three bands must carry the standard's
-        channel match keys. ``overlay=1`` outlines the display mask
+        channel match keys. ``exposure`` (stops, with a standard only) scales
+        Rrs by 2**exposure before the standard's mapping: -1 doubles the
+        range for all three channels at once, so hues keep their balance.
+        ``flagged=1`` paints pixels that the product flagged inside its
+        processing area (``pixel_status`` bit *flagged*, not *outside_aoi*:
+        surf, glint, haze...) in a hatched grey instead of leaving them
+        transparent like land and no-data; a file without ``pixel_status``
+        is drawn as usual.
+        ``overlay=1`` outlines the display mask
         (magenta: lagoon|ocean, yellow: inlet blend zones). The response
         names the standard in ``X-Standard``.
 
@@ -334,9 +344,10 @@ def create_app(config: ViewerConfig) -> FastAPI:
                 raise HTTPException(400, f"rgb channels must be float bands; {name!r} is {info.kind}")
         arrays = [_read(handle, name) for name in names]
         t0 = time.perf_counter()
-        if standard or overlay:
+        if standard or overlay or flagged:
             return _render_standard(handle, names, arrays, box, w, h, standard, bool(overlay), t0,
-                                    (rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma))
+                                    (rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma), exposure,
+                                    bool(flagged))
         bounds = [(rmin, rmax), (gmin, gmax), (bmin, bmax)]
         ranges = []
         try:
@@ -384,7 +395,35 @@ def create_app(config: ViewerConfig) -> FastAPI:
                               for s in standards.values()],
                 "mask": (_mask_path(None).name if _mask_path(None) else None)}
 
-    def _render_standard(handle, names, arrays, box, w, h, name, overlay, t0, manual):
+    def _flagged_raster(handle) -> Optional[np.ndarray]:
+        """Pixels flagged inside the processing area (``pixel_status`` bit
+        *flagged* set, *outside_aoi* not set, not outside the swath) as
+        float32 1/0, or None."""
+        try:
+            info = handle.band("pixel_status")
+        except KeyError:
+            return None
+        names = list(info.flag_meanings or [])
+        masks = list(info.flag_masks or [])
+        if "flagged" not in names or len(masks) != len(names):
+            return None
+        fb = int(masks[names.index("flagged")])
+        ob = int(masks[names.index("outside_aoi")]) if "outside_aoi" in names else 0
+        st = np.ma.filled(np.ma.asarray(_read(handle, "pixel_status")), 0).astype(np.int64)
+        out = ((st & fb) != 0) & ((st & ob) == 0)
+        # ACOLITE also flags pixels outside the sensor swath (l2_flags bit
+        # ``flag_exponent_outofscene``): those are missing data, not surf or glint
+        exp = (getattr(handle, "_global_attrs", {}) or {}).get("flag_exponent_outofscene")
+        if exp is not None:
+            try:
+                handle.band("l2_flags")
+                fl = np.ma.filled(np.ma.asarray(_read(handle, "l2_flags")), 0).astype(np.int64)
+                out &= ((fl >> int(np.asarray(exp).ravel()[0])) & 1) == 0
+            except (KeyError, TypeError, ValueError, IndexError):
+                pass
+        return out.astype(np.float32)
+
+    def _render_standard(handle, names, arrays, box, w, h, name, overlay, t0, manual, exposure=0.0, flagged=False):
         std = None
         if name:
             std = standards.get(name)
@@ -408,7 +447,7 @@ def create_app(config: ViewerConfig) -> FastAPI:
             sampled = [render_mod.sample_to_grid(a, handle.grid, box, w, h) for a in arrays]
             if std is not None:
                 wsm = render_mod.sample_to_grid(mask.w, handle.grid, box, w, h) if std.kind == "two_domain" else None
-                rgba = std_mod.to_rgba(std_mod.apply_standard(std, sampled, wsm))
+                rgba = std_mod.to_rgba(std_mod.apply_standard(std, sampled, wsm, exposure))
             else:
                 # overlay on the ordinary per-scene / manual stretch
                 rmin, rmax, gmin, gmax, bmin, bmax, shared, scale, gamma = manual
@@ -430,6 +469,10 @@ def create_app(config: ViewerConfig) -> FastAPI:
                     valid &= ok
                 rgba[..., 3] = np.where(valid, 255, 0)
                 rgba[~valid, :3] = 0
+            if flagged:
+                fr = _flagged_raster(handle)
+                if fr is not None:
+                    std_mod.draw_flagged(rgba, render_mod.sample_to_grid(fr, handle.grid, box, w, h))
             if overlay:
                 cls = render_mod.sample_to_grid(mask.cls.astype(np.float32), handle.grid, box, w, h)
                 std_mod.draw_overlay(rgba, cls)

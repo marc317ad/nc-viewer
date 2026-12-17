@@ -19,7 +19,9 @@ export function createPane(id) {
     // `shared` = one stretch range for all channels; `gamma` > 1 brightens.
     // `standard` = name of a fixed display standard (/api/standards) or null
     // for the per-scene stretch; `overlay` outlines the display mask.
-    rgb: { enabled: false, r: null, g: null, b: null, shared: false, gamma: 1, standard: null, overlay: false },
+    // `exposure` (stops) scales a standard's range for all channels: -1 = twice the range.
+    // `flagged` paints pixels flagged inside the processing area as grey hatching.
+    rgb: { enabled: false, r: null, g: null, b: null, shared: false, gamma: 1, standard: null, overlay: false, exposure: 0, flagged: false },
     // display adjustment applied to the rendered image in every mode (single
     // band, diff, composite, per-scene or a standard); 1 / 1 = none. It changes
     // only how the picture looks, never the numbers (legend, values, stretch).
@@ -94,9 +96,27 @@ export function activeStandard(p, list) {
 
 const fmtStd = (v) => (Math.abs(v) >= 0.1 || v === 0 ? String(+v.toPrecision(3)) : v.toPrecision(2));
 
-/** One legend line per channel [r, g, b]: the standard's numbers. */
-export function standardChannelText(std) {
-  const p = (std && std.params) || {};
+// exposure of a standard, in stops: the choices and a clean value
+export const EXPOSURE_STEPS = [-3, -2.5, -2, -1.5, -1, -0.5, 0, 0.5, 1];
+export function normExposure(v) {
+  const n = typeof v === "string" ? Number(v) : v;
+  if (typeof n !== "number" || !Number.isFinite(n)) return 0;
+  return Math.min(1, Math.max(-3, Math.round(n * 2) / 2));
+}
+/** Label of an exposure ("" at 0), e.g. "exposure -1 (range x2)". */
+export function exposureText(e) {
+  const n = normExposure(e);
+  if (!n) return "";
+  const f = 2 ** -n;
+  return `exposure ${n > 0 ? "+" : ""}${n} (range ×${f >= 1 ? +f.toFixed(2) : +f.toFixed(3)})`;
+}
+
+/** One legend line per channel [r, g, b]: the standard's numbers (scaled by the exposure: the range shown). */
+export function standardChannelText(std, exposure = 0) {
+  const k = 2 ** -normExposure(exposure);
+  const p0 = (std && std.params) || {};
+  const sc = (x) => (Array.isArray(x) ? x.map(sc) : typeof x === "number" ? x * k : x);
+  const p = k === 1 ? p0 : Object.fromEntries(Object.entries(p0).map(([key, v]) => [key, sc(v)]));
   if (std && std.kind === "two_domain" && p.lagoon && p.ocean) {
     return [0, 1, 2].map((i) => `lagoon ${fmtStd(p.lagoon[i][0])}…${fmtStd(p.lagoon[i][1])} · ocean ${fmtStd(p.ocean[i][0])}…${fmtStd(p.ocean[i][1])}`);
   }
@@ -287,6 +307,8 @@ export function serializeHash(state) {
     q.set(`p${p.id}`, rgb ? `${p.fileId}:${rgb}` : p.band ? `${p.fileId}:${p.band}` : p.fileId);
     if (rgb && p.rgb.standard) q.set(`m${p.id}`, p.rgb.standard);
     if (rgb && p.rgb.overlay) q.set(`o${p.id}`, "1");
+    if (rgb && p.rgb.flagged) q.set(`f${p.id}`, "1");
+    if (rgb && p.rgb.standard && normExposure(p.rgb.exposure)) q.set(`e${p.id}`, String(normExposure(p.rgb.exposure)));
     if (!adjustIsIdentity(p.adjust)) { const a = normAdjust(p.adjust); q.set(`a${p.id}`, `${a.brightness},${a.contrast}`); }
   }
   q.set("sync", state.sync ? "1" : "0");
@@ -325,7 +347,8 @@ export function parseHash(hash) {
       band = null;
       if (parts.length === 3 && parts.every(Boolean)) {
         const std = q.get(`m${i}`);
-        out.panes[i] = { fileId, band, rgb: parts, standard: std && STD_NAME_RE.test(std) ? std : null, overlay: q.get(`o${i}`) === "1", ...adj };
+        out.panes[i] = { fileId, band, rgb: parts, standard: std && STD_NAME_RE.test(std) ? std : null, overlay: q.get(`o${i}`) === "1",
+          exposure: normExposure(q.get(`e${i}`)), ...(q.get(`f${i}`) === "1" ? { flagged: true } : {}), ...adj };
         continue;
       }
     }
@@ -378,7 +401,8 @@ export function serializeWorkspace(state) {
     bit: p.bit,
     rgb: {
       enabled: !!p.rgb.enabled, r: p.rgb.r, g: p.rgb.g, b: p.rgb.b, shared: !!p.rgb.shared, gamma: p.rgb.gamma,
-      standard: p.rgb.standard || null, overlay: !!p.rgb.overlay,
+      standard: p.rgb.standard || null, overlay: !!p.rgb.overlay, exposure: normExposure(p.rgb.exposure),
+      flagged: !!p.rgb.flagged,
     },
     stretch: { vmin: p.stretch.vmin, vmax: p.stretch.vmax, ranges: cloneRangesOrNull(p.stretch.ranges), scale: p.stretch.scale },
     diff: p.diff.enabled ? { paneId: p.diff.paneId, vmax: p.diff.vmax } : null,
@@ -424,6 +448,8 @@ export function parseWorkspace(obj) {
         shared: bool(rgb.shared, false), gamma: finite(rgb.gamma) && rgb.gamma > 0 ? rgb.gamma : 1,
         standard: typeof rgb.standard === "string" && STD_NAME_RE.test(rgb.standard) ? rgb.standard : null,
         overlay: bool(rgb.overlay, false),
+        exposure: normExposure(rgb.exposure),
+        flagged: bool(rgb.flagged, false),
       },
       stretch: { vmin, vmax, ranges: cloneRangesOrNull(st.ranges), scale: st.scale === "log" ? "log" : "linear" },
       diff,

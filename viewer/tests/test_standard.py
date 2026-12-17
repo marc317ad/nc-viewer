@@ -215,6 +215,45 @@ def test_render_rgb_with_a_standard(client, dsf, extra_standards):
     assert r400.status_code == 400 and "Rrs@665/Rrs@560/Rrs@492" in r400.json()["detail"]
 
 
+
+def test_exposure_scales_every_channel_before_clipping(client, dsf, extra_standards):
+    std = sm.Standard(name="t", kind="linear", label="t", channels=("a", "b", "c"),
+                      params={"range": [[0, 0.01]] * 3}, source={})
+    v = np.array([[0.005, 0.015, 0.03]])
+    assert sm.apply_standard(std, [v, v, v], None)[0, :, 0].tolist() == pytest.approx([0.5, 1.0, 1.0])
+    assert sm.apply_standard(std, [v, v, v], None, -1)[0, :, 0].tolist() == pytest.approx([0.25, 0.75, 1.0])
+    assert sm.apply_standard(std, [v, v, v], None, -2)[0, :, 0].tolist() == pytest.approx([0.125, 0.375, 0.75])
+    with pytest.raises(ValueError):
+        sm.apply_standard(std, [v, v, v], None, -4)
+    p = {"file": dsf["id"], "r": "Rrs_B8A", "g": "Rrs_B04", "b": "Rrs_B03", "bbox": "583860,2998790,585460,3000000",
+         "w": 80, "h": 60, "standard": "t-b"}
+    a0 = np.asarray(_png(client.get("/api/render_rgb", params=p))).astype(int)
+    a1 = np.asarray(_png(client.get("/api/render_rgb", params={**p, "exposure": -1}))).astype(int)
+    ok = a0[..., 3] == 255
+    assert (a1[..., :3][ok] <= a0[..., :3][ok]).all() and (a1[..., :3][ok] < a0[..., :3][ok]).any()
+    assert client.get("/api/render_rgb", params={**p, "exposure": -5}).status_code == 422
+
+
+def test_flagged_pixels_hatched_on_request(client, dsf):
+    rgba = np.zeros((4, 6, 4), dtype=np.uint8)
+    rgba[0, 0] = (10, 20, 30, 255)                    # a value pixel is never painted over
+    f = np.zeros((4, 6)); f[:, :3] = 1; f[3, 5] = np.nan
+    sm.draw_flagged(rgba, f)
+    assert tuple(rgba[0, 0]) == (10, 20, 30, 255)
+    assert (rgba[1:, :3, 3] == 255).all() and (rgba[:, 3:, 3] == 0).all()
+    assert {tuple(c) for c in rgba[1:, :3, :3].reshape(-1, 3)} == {sm.FLAGGED_BASE, sm.FLAGGED_STRIPE}
+    p = {"file": dsf["id"], "r": "Rrs_B8A", "g": "Rrs_B04", "b": "Rrs_B03", "bbox": "583860,2998790,585460,3000000",
+         "w": 80, "h": 60}
+    plain = np.asarray(_png(client.get("/api/render_rgb", params=p)))
+    resp = client.get("/api/render_rgb", params={**p, "flagged": 1})
+    hatched = np.asarray(_png(resp))
+    assert "X-Range-R" in resp.headers                  # still the per-scene stretch
+    newly = (plain[..., 3] == 0) & (hatched[..., 3] == 255)
+    assert newly.any()                                   # the flagged block, now opaque grey
+    assert set(np.unique(hatched[newly][:, 0])) <= {sm.FLAGGED_BASE[0], sm.FLAGGED_STRIPE[0]}
+    assert ((plain[..., 3] == 0) & (hatched[..., 3] == 0)).any()   # outside_aoi stays transparent
+
+
 # -- tide ---------------------------------------------------------------------------------
 
 def _ev(t, typ, v):
