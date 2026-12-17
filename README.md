@@ -257,6 +257,11 @@ visible warning, never hidden.
   to every channel, `ln(1 + v/k) / ln(1 + vmax/k)` with `k = s × vmax`. One
   shape for all three channels keeps hues. `s` puts the archive's median
   water at mid-scale. Every pixel is on the same scale.
+- **Standard L (lagoon detail)** is one linear range per channel, no mask:
+  0 to the p95 of calm lagoon water (archive scenes with wind under
+  5 m/s). It spreads calm lagoon water over about 1.5 times the contrast of
+  B, still the same for every scene. Brighter water saturates by design:
+  most of the ocean, and the lagoon on windy days.
 
 The shipped numbers come from every QC-passing scene of the 2017-2026 S2
 archive: 2,146 scenes, max = p99 of good-water pixels, stable to a few
@@ -283,11 +288,19 @@ fetched once per station and month and cached in `viewer/tide_cache/`
 (`--tide-cache-dir`); `--offline-tide` uses the cache only, and
 `python -m viewer.server.tide --prefetch 2017-01 2026-12` fills it.
 
+**Wind label.** After the tide, the info line shows the file's wind
+(ACOLITE's `wind` attribute, the MERRA-2 ancillary wind ACOLITE used):
+*calm* below 5 m/s, *windy* from 5 m/s. Wind stirs up sediment in the
+shallow lagoon and on the shelf and adds whitecaps, so windy scenes are
+brighter for real; compare dates of similar wind. When ACOLITE ran on its
+default ancillary (ozone 0.3, water vapour 1.5) the wind is ACOLITE's
+default, not a measurement, and the label says so.
+
 **Brightness and contrast.** **b/c** in a pane's top row opens two
 sliders, brightness and contrast (0.25 to 4, 1 in the middle; double-click
 a slider or press **reset** for 1). They work in every mode: a single band
 with any colormap, a difference, a composite on its per-scene stretch, and
-Standard A or B. They change only how the picture looks, applied equally to
+any standard. They change only how the picture looks, applied equally to
 R, G and B on the rendered image so hues are kept. Values, the legend
 numbers, the stretch and the standard's numbers do not change; the colour
 bar takes the same adjustment so it still matches the picture. When one is
