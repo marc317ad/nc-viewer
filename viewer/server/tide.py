@@ -37,6 +37,8 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
+import numpy as np
+
 log = logging.getLogger("viewer.tide")
 
 API = "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
@@ -277,6 +279,30 @@ def current_from_stage(hilo: list, t: dt.datetime, lag: dict) -> dict:
     if prev is None:
         raise ValueError("no turn before the time")
     return {"current": prev[1], "current_speed_cm_s": None}
+
+
+#: wind at or above this (m/s) is labelled windy: wind-driven resuspension
+#: and whitecaps brighten the water (Standard L is built from calmer scenes)
+WIND_WINDY_MS = 5.0
+
+
+def wind_label(global_attrs: dict) -> dict:
+    """The file's wind from ACOLITE's ``wind`` global (m/s, the ancillary
+    wind ACOLITE used: MERRA-2 when ancillary data loaded). ACOLITE's
+    defaults (uoz 0.3, uwv 1.5, wind 2) mean the ancillary failed: then the
+    wind is marked *default*. Returns {} when the file has no wind."""
+    def num(key):
+        try:
+            v = float(np.asarray(global_attrs.get(key)).ravel()[0])
+        except (TypeError, ValueError, IndexError):
+            return None
+        return v if np.isfinite(v) else None
+    w = num("wind")
+    if w is None:
+        return {}
+    default = num("uoz") == 0.3 and num("uwv") == 1.5
+    words = "default ancillary, not measured" if default else ("windy" if w >= WIND_WINDY_MS else "calm")
+    return {"wind_ms": w, "wind_default": default, "wind_text": f"wind {w:.1f} m/s ({words})"}
 
 
 def short_text(lbl: dict) -> str:

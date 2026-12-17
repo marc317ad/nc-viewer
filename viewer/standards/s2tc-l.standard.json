@@ -1,0 +1,34 @@
+{
+  "name": "s2tc-l",
+  "kind": "linear",
+  "label": "Standard L (lagoon detail)",
+  "channels": [
+    "Rrs@665",
+    "Rrs@560",
+    "Rrs@492"
+  ],
+  "params": {
+    "range": [
+      [
+        0,
+        0.012752
+      ],
+      [
+        0,
+        0.020433
+      ],
+      [
+        0,
+        0.016063
+      ]
+    ]
+  },
+  "source": {
+    "sample": "S2 DSFOPT archive 2017-2026, Phase 2 core set (QC pass, one granule per tile and date) with a usable lagoon and ACOLITE wind < 5 m/s: 1,301 scenes, 2,602,000 lagoon pixels; max = pooled-pixel p95 of that calm lagoon water. Record: imagery_downloader docs/analysis/2026-12-17-s2-standard-truecolour/phase2/lagoon_standard.md",
+    "date": "2026-12-17"
+  },
+  "notes": [
+    "Linear 0..max per channel, the same in every scene and everywhere in it; no mask.",
+    "Made for the lagoon: about 1.5x the contrast of Standard B across calm lagoon water. 5 % of calm lagoon pixels, more on windy days, and most ocean water saturate (show at full brightness)."
+  ]
+}

@@ -289,9 +289,34 @@ def test_tide_endpoint(client, dsf, tmp_path):
         assert d["available"] and d["station"] == "8722375"
         assert d["time_utc"] == "2025-01-09 16:05"
         assert d["text"].startswith("tide St")
+        assert d["wind_ms"] == 6.4 and not d["wind_default"]
+        assert d["text"].endswith(" · wind 6.4 m/s (windy)")
     finally:
         src.cache_dir, src.online = old[0], old[1]
         src._mem.clear(); src._mem.update(old[2])
+
+
+def test_wind_label_calm_windy_default_missing():
+    assert tm.wind_label({}) == {}
+    assert tm.wind_label({"wind": "junk"}) == {}
+    assert tm.wind_label({"wind": 3.21, "uoz": 0.28, "uwv": 2.0})["wind_text"] == "wind 3.2 m/s (calm)"
+    assert tm.wind_label({"wind": np.float32(5.0)})["wind_text"] == "wind 5.0 m/s (windy)"
+    d = tm.wind_label({"wind": 2.0, "uoz": 0.3, "uwv": 1.5})
+    assert d["wind_default"] and "default ancillary" in d["wind_text"]
+
+
+def test_apply_standard_linear_and_shipped_lagoon_standard():
+    std = sm.Standard(name="t", kind="linear", label="t", channels=("a", "b", "c"),
+                      params={"range": [[0, 0.01], [0, 0.02], [0, 0.04]]}, source={})
+    v = np.array([[0.005, 0.03, -0.001, np.nan]])
+    out = sm.apply_standard(std, [v, v, v], None)
+    assert out[0, 0].tolist() == pytest.approx([0.5, 0.25, 0.125])
+    assert out[0, 1].tolist() == pytest.approx([1.0, 1.0, 0.75])     # saturates
+    assert out[0, 2].tolist() == [0.0, 0.0, 0.0]                      # negative -> black
+    assert np.isnan(out[0, 3]).all()
+    lag = sm.load_standards()["s2tc-l"]
+    assert lag.kind == "linear" and lag.mask is None
+    assert all(lo == 0 and 0.01 < hi < 0.03 for lo, hi in lag.params["range"])
 
 
 def test_prefetch_makes_one_request_per_station_year(tmp_path, monkeypatch):

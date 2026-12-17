@@ -1,7 +1,7 @@
 """Fixed true-colour display standards (S2 Rrs B04/B03/B02).
 
 A *standard* is a named preset: fixed per-channel numbers that every scene is
-shown with, so the same water looks the same in every scene. Two kinds:
+shown with, so the same water looks the same in every scene. Three kinds:
 
 - ``two_domain`` (mode A): a fixed geographic mask splits the scene into a
   lagoon and an ocean domain, each with its own linear range per channel
@@ -12,6 +12,9 @@ shown with, so the same water looks the same in every scene. Two kinds:
 - ``curve`` (mode B): one fixed nonlinear mapping per channel, the same
   everywhere, no mask. ``shown = ln(1 + v / k) / ln(1 + vmax / k)`` (log with
   a fixed floor ``k``), clipped to 0..1.
+- ``linear`` (mode L): one linear range ``[min, max]`` per channel, the same
+  everywhere, no mask. Made narrow on purpose (e.g. calm lagoon water), so
+  water outside it saturates.
 
 In both, negative Rrs maps to 0 (black): a visible warning, never hidden.
 
@@ -56,7 +59,7 @@ class Standard:
     """One named display standard, loaded from ``standards/<name>.standard.json``."""
 
     name: str
-    kind: str                                   # "two_domain" | "curve"
+    kind: str                                   # "two_domain" | "curve" | "linear"
     label: str
     channels: Tuple[str, str, str]              # band names the numbers were made for (R, G, B)
     params: dict                                # kind-specific numbers
@@ -74,21 +77,21 @@ class Standard:
 
 def _check_standard(d: dict, path: Path) -> Standard:
     kind = d.get("kind")
-    if kind not in ("two_domain", "curve"):
-        raise ValueError(f"{path.name}: kind must be two_domain or curve, got {kind!r}")
+    if kind not in ("two_domain", "curve", "linear"):
+        raise ValueError(f"{path.name}: kind must be two_domain, curve or linear, got {kind!r}")
     ch = d.get("channels")
     if not (isinstance(ch, list) and len(ch) == 3):
         raise ValueError(f"{path.name}: channels must list three band names")
     p = d.get("params") or {}
-    if kind == "two_domain":
-        for dom in ("lagoon", "ocean"):
+    if kind in ("two_domain", "linear"):
+        for dom in (("lagoon", "ocean") if kind == "two_domain" else ("range",)):
             rng = p.get(dom)
             if not (isinstance(rng, list) and len(rng) == 3 and all(len(x) == 2 for x in rng)):
                 raise ValueError(f"{path.name}: params.{dom} must be three [min, max] pairs")
             for lo, hi in rng:
                 if not (float(hi) > float(lo)):
                     raise ValueError(f"{path.name}: params.{dom} needs max > min, got {lo}, {hi}")
-        if not d.get("mask"):
+        if kind == "two_domain" and not d.get("mask"):
             raise ValueError(f"{path.name}: a two_domain standard needs a mask file")
     else:
         for key in ("floor", "vmax"):
@@ -331,7 +334,7 @@ def solve_log_curve(lagoon_anchor: float, ocean_anchor: float,
 def apply_standard(std: Standard, sampled: Sequence[np.ndarray], w: Optional[np.ndarray]) -> np.ndarray:
     """Three sampled channels (R, G, B; NaN = no data) -> float 0..1 (h, w, 3).
     ``w`` (lagoon weight, sampled to the same output grid) is required for
-    two_domain and ignored for curve."""
+    two_domain and ignored otherwise."""
     out = []
     p = std.params
     for ch, v in enumerate(sampled):
@@ -343,6 +346,8 @@ def apply_standard(std: Standard, sampled: Sequence[np.ndarray], w: Optional[np.
             oce = linear01(v, *p["ocean"][ch])
             ww = np.where(np.isfinite(w), w, 1.0)
             out.append(ww * lag + (1.0 - ww) * oce)
+        elif std.kind == "linear":
+            out.append(linear01(v, *p["range"][ch]))
         else:
             out.append(logfloor01(v, float(p["floor"][ch]), float(p["vmax"][ch])))
     return np.stack(out, axis=-1)

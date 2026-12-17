@@ -254,3 +254,10 @@ test("brightness / contrast: clamped, in the hash and the workspace, identity is
   assert.deepEqual(ws.panes.map((q) => q.adjust), [{ brightness: 0.8, contrast: 1 }, { brightness: 1.5, contrast: 2 }]);
   assert.deepEqual(parseWorkspace({ panes: [{ id: 1, fileId: "abc" }] }).panes[0].adjust, { brightness: 1, contrast: 1 });
 });
+
+test("a linear standard lists its range per channel", () => {
+  const lin = { name: "s2tc-l", kind: "linear", label: "Standard L", channels: ["Rrs@665", "Rrs@560", "Rrs@492"],
+    params: { range: [[0, 0.0128], [0, 0.0204], [0, 0.0161]] }, source: { date: "2026-12-17" } };
+  assert.deepEqual(standardChannelText(lin), ["0…0.013", "0…0.020", "0…0.016"]);
+  assert.equal(standardSummary(lin), "Standard L · sample 2026-12-17");
+});

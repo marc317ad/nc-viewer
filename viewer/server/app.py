@@ -472,8 +472,16 @@ def create_app(config: ViewerConfig) -> FastAPI:
     @app.get("/api/files/{file_id}/tide")
     def api_tide(file_id: str, x: Optional[float] = None, y: Optional[float] = None):
         """Tide label at the acquisition time for the station nearest world
-        point (x, y) in the file's CRS (default: the file's centre)."""
+        point (x, y) in the file's CRS (default: the file's centre), plus the
+        file's wind (ACOLITE ``wind`` global) when it has one."""
         handle = _handle(file_id)
+        wind = tide_mod.wind_label(getattr(handle, "_global_attrs", {}) or {})
+        lbl = _tide_label(handle, file_id, x, y)
+        lbl.update(wind)
+        lbl["text"] = " · ".join(s for s in (lbl.get("text", ""), wind.get("wind_text", "")) if s)
+        return lbl
+
+    def _tide_label(handle, file_id: str, x: Optional[float], y: Optional[float]) -> dict:
         if not tide_src.stations:
             return {"available": False, "reason": "no tide stations configured", "text": ""}
         when = _acquired(handle, file_id)

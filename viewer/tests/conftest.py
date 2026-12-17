@@ -219,6 +219,9 @@ def make_synthetic_product(path, kind: str = "dsfopt", ny: int = 60, nx: int = 8
             ds.ac_artifact_role = "dsf_raw"
             ds.geocoding = "<ComponentGeoCoding>" + "x" * 6000 + "</ComponentGeoCoding>"
             ds.sza = 53.46
+            ds.wind = 6.4
+            ds.uoz = 0.27
+            ds.uwv = 2.1
         elif kind == "c2rccopt":
             _write_grid(ds, x, y)
             _write_status(ds, st)

@@ -72,7 +72,8 @@ export function adjustText(a) {
 // frozen set of numbers for one composite (its channels are match_keys). It
 // replaces the per-scene stretch, so the same water looks the same in every
 // scene. Kinds: two_domain (lagoon / ocean ranges from a fixed mask, blended
-// across the inlets) and curve (one log curve per channel, no mask).
+// across the inlets), curve (one log curve per channel, no mask) and linear
+// (one narrow linear range per channel, no mask).
 
 const STD_NAME_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 
@@ -101,6 +102,9 @@ export function standardChannelText(std) {
   }
   if (std && std.kind === "curve" && p.floor && p.vmax) {
     return [0, 1, 2].map((i) => `log k=${fmtStd(p.floor[i])} 0…${fmtStd(p.vmax[i])}`);
+  }
+  if (std && std.kind === "linear" && p.range) {
+    return [0, 1, 2].map((i) => `${fmtStd(p.range[i][0])}…${fmtStd(p.range[i][1])}`);
   }
   return ["", "", ""];
 }
